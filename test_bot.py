@@ -172,6 +172,30 @@ class Tests(unittest.TestCase):
             == 2
         )
 
+    def test_book_layout(self):
+        import reading
+
+        with pdf.open() as doc:
+            p = doc.new_page()
+            p.insert_text((50, 80), "Digital text before quotation.")
+            p.insert_htmlbox(
+                (50, 110, 500, 200),
+                '<div dir="rtl" style="font-size:26px">اللغة العربية جميلة</div>',
+            )
+            p.insert_text((50, 240), "Digital text below quotation.")
+            assets = {}
+            text = reading.reconstruct(p, 9, assets, True)
+            assert len(assets) == 1
+            assert "before quotation" in text and "below quotation" in text
+            assert b"data:image/png;base64," in reading.reader([(9, text)], assets)
+            assert r"\n" not in engine.assemble([(8, text)])
+            assert (
+                "2:171" in checkrefs.check("(Бақара, 171)")[0]
+                if os.path.exists("q.txt")
+                else True
+            )
+            assert not checkrefs.check("2,7 37 10") if os.path.exists("q.txt") else True
+
 
 if __name__ == "__main__":
     unittest.main()

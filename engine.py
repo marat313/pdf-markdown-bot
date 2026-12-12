@@ -1,4 +1,5 @@
 import os, re, time, subprocess
+import reading
 import pymupdf as pdf
 import pymupdf4llm as md
 
@@ -75,7 +76,11 @@ def arabic_blocks(page, force):
             box = pdf.Rect(line["bbox"])
             ar = len(ARABIC.findall(value))
             bad = len(BAD.findall(value))
-            target = bool(ar or bad)
+            target = (
+                bool(ar or bad)
+                and not re.fullmatch(r"[\sﷺﷻﷲ]*", value)
+                and not (len(OTHER.findall(value)) > 3 and ar <= 2 and not bad)
+            )
             if target and groups and groups[-1][0]:
                 last = groups[-1][1]
                 if box.y0 <= last.y1 + max(12, box.height) and box.y1 >= last.y0 - 4:
@@ -238,7 +243,9 @@ def problems(body):
     return flags
 
 
-def process(doc, indices, opt, tick, checkpoint):
+def process(doc, indices, opt, tick, checkpoint, assets=None):
+    if assets is None:
+        assets = {}
     mode = opt["mode"]
     deep = mode in ("max", "islam")
     lang = opt["lang"]
@@ -266,7 +273,15 @@ def process(doc, indices, opt, tick, checkpoint):
         raw = page.get_text().strip()
         body = raw
         flags = []
-        if raw and mode != "ocr":
+        layout = None
+        if raw and mode not in ("ocr", "fast"):
+            layout = reading.reconstruct(page, i + 1, assets, mode == "ara")
+        if layout:
+            body = layout
+            if "![Арабский фрагмент" in body or "〔PDF" in body:
+                sources.append(i)
+                flags.append("цитата по изображению оригинала")
+        if raw and mode != "ocr" and not layout:
             try:
                 body = (
                     md.to_markdown(
@@ -276,9 +291,11 @@ def process(doc, indices, opt, tick, checkpoint):
                 )
             except Exception:
                 flags.append("упрощённый текст")
-        used = False
-        if mode not in ("ocr", "fast") and (
-            ARABIC.search(raw) or len(BAD.findall(raw)) >= 2
+        used = bool(layout)
+        if (
+            not layout
+            and mode not in ("ocr", "fast")
+            and (ARABIC.search(raw) or len(BAD.findall(raw)) >= 2)
         ):
             if mode == "ara" or suspect(raw) or suspect(body):
                 try:
@@ -323,7 +340,23 @@ def process(doc, indices, opt, tick, checkpoint):
                     flags.append("OCR без результата")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 flags.append("ошибка OCR")
-        if mode != "fast":
+        if (
+            not raw
+            and mode == "islam"
+            and ("OCR" in " ".join(flags) or ARABIC.search(body))
+        ):
+            label = f"p{i + 1}-0"
+            if i not in sources:
+                sources.append(i)
+            if sum(map(len, assets.values())) < 14000000:
+                scale = min(2, 1700 / max(page.rect.height, page.rect.width, 1))
+                assets[label] = page.get_pixmap(
+                    matrix=pdf.Matrix(scale, scale)
+                ).tobytes("jpeg", jpg_quality=80)
+                body = f"![Страница {i + 1}][{label}]"
+            else:
+                body = f"〔PDF · {i + 1}〕"
+        if mode != "fast" and not layout:
             drop = set(edges(page)) & margins
             drop.update(x for x in edges(page) if x == str(i + 1))
             old = body
@@ -375,7 +408,7 @@ def assemble(parts):
     toc = []
     blocks = []
     for i, body in parts:
-        for h in re.findall(r"(?m)^#{1,3} (.{2,110})$", body):
+        for h in re.findall(r"(?m)^#{1,3} (.{2,240})$", body):
             toc.append(f"- {h} · PDF {i + 1}")
         if (
             blocks
@@ -386,7 +419,7 @@ def assemble(parts):
         ):
             blocks[-1] += f" <!-- page {i + 1} --> " + body
         else:
-            blocks.append(f"<!-- page {i + 1} -->\\n\\n{body}")
+            blocks.append(f"<!-- page {i + 1} -->\n\n{body}")
         previous = i
     prefix = (
         "## Оглавление\n\n" + "\n".join(toc) + "\n\n" if 2 <= len(toc) <= 300 else ""

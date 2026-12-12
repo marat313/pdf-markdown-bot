@@ -3,6 +3,7 @@ from pathlib import Path
 import requests
 import pymupdf as pdf
 import formats, vision, engine
+import reading
 from engine import InputError, LIMIT, TOKEN, OWNER
 
 
@@ -143,7 +144,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 2.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию верну Markdown.\n"
+    "PdfScan 2.1 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию верну Markdown.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -277,7 +278,7 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 2.0 · {build} · Tanzil "
+            f"PdfScan 2.1 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -399,7 +400,7 @@ def dispatch(m):
 
 def convert_job(d, o, job):
     global last
-    status = reply("📖 PdfScan 2.0 · загружаю файл…")
+    status = reply("📖 PdfScan 2.1 · загружаю файл…")
     progress = Progress(OWNER, status["message_id"])
 
     def tick(n, total):
@@ -433,6 +434,7 @@ def convert_job(d, o, job):
         ext = Path(d.get("file_name") or "book.pdf").suffix.lower()[1:]
         op = o["op"]
         fmt = o["fmt"]
+        assets = {}
         if ext in ("jpg", "jpeg", "png", "webp", "tiff", "bmp"):
             data = formats.photo(data)
             ext = "pdf"
@@ -485,7 +487,17 @@ def convert_job(d, o, job):
                     segment = parts[saved:]
                     send(
                         f"{name}-{segment[0][0] + 1}-{segment[-1][0] + 1}.md",
-                        engine.markdown_bytes(engine.assemble(segment)),
+                        engine.markdown_bytes(
+                            reading.embed(
+                                engine.assemble(segment),
+                                {
+                                    k: v
+                                    for k, v in assets.items()
+                                    if int(k[1:].split("-")[0])
+                                    in {num + 1 for num, _ in segment}
+                                },
+                            )
+                        ),
                         f"Сохранено по стр. {segment[-1][0] + 1}."
                         + (
                             f" Продолжить — прикрепи PDF с /from {idx[len(parts)] + 1}."
@@ -496,7 +508,7 @@ def convert_job(d, o, job):
                     saved = len(parts)
 
                 parts, note, report, sources, issues = engine.process(
-                    doc, idx, o, tick, checkpoint
+                    doc, idx, o, tick, checkpoint, assets
                 )
                 counts["pages"] += len(idx)
                 if op == "batch":
@@ -523,7 +535,16 @@ def convert_job(d, o, job):
             if op == "notes":
                 text = engine.footnotes(text)
                 note += " Только вероятные сноски."
-            send(name + "." + fmt, formats.export(text, fmt), note)
+            if assets and fmt == "md" and op != "notes":
+                text = reading.embed(text, assets)
+            if not (assets and fmt == "html"):
+                send(name + "." + fmt, formats.export(text, fmt), note)
+            if assets:
+                send(
+                    name + "-read.html",
+                    reading.reader([(i + 1, v) for i, v in parts], assets, name),
+                    "Для чтения · вставки из исходного PDF, без подмены текста.",
+                )
         if op == "report" or issues or o["mode"] in ("max", "islam", "ara"):
             send(
                 name + "-report.txt",

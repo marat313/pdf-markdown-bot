@@ -17,6 +17,38 @@ def database():
         raise ValueError()
     names = {
         "kahf": 18,
+        "каҳф": 18,
+        "қаҳф": 18,
+        "қасас": 28,
+        "тоҳо": 20,
+        "тоҳа": 20,
+        "бақара": 2,
+        "тавба": 9,
+        "ҳаж": 22,
+        "анфол": 8,
+        "фатҳ": 48,
+        "юсуф": 12,
+        "аҳзоб": 33,
+        "нур": 24,
+        "нисо": 4,
+        "муҳаммад": 47,
+        "ҳашр": 59,
+        "моида": 5,
+        "анъом": 6,
+        "аъроф": 7,
+        "намл": 27,
+        "наҳл": 16,
+        "анбиё": 21,
+        "фурқон": 25,
+        "ҳужурот": 49,
+        "мумтаҳана": 60,
+        "ҳуд": 11,
+        "юнус": 10,
+        "таҳо": 20,
+        "мунофиқун": 63,
+        "исро": 17,
+        "шуаро": 26,
+        "алайл": 92,
         "кахф": 18,
         "каф": 50,
         "haj": 22,
@@ -55,7 +87,7 @@ def check(text):
     except (OSError, ValueError, ET.ParseError):
         return ["База Tanzil недоступна. Сверка не выполнена."]
     out = []
-    pattern = r"(?<!\w)(\d{1,3}|[^\W\d_][\w-]{1,24})\s*[:,،]\s*(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?(?!\d)"
+    pattern = r"(?<!\w)(\d{1,3}(?=\s*:)|[^\W\d_][\w-]{1,24})(?:\s+сураси)?\s*[:,،]\s*(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?(?!\d)"
     for m in re.finditer(pattern, text):
         title = m[1].casefold().removeprefix("аль-")
         n = int(title) if title.isdecimal() else names.get(title)
@@ -75,7 +107,7 @@ def check(text):
             elif len(q) >= 12 and q in ref:
                 result = "совпал фрагмент"
         out.append(
-            f"Возможная ссылка {n}:{start}–{end} · {result} · https://tanzil.net/#{n}:{start}"
+            f"Возможная ссылка {n}:{start}{'–' + str(end) if end != start else ''} · {result} · https://tanzil.net/#{n}:{start}"
         )
         if len(out) == 30:
             break
