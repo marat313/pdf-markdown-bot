@@ -278,7 +278,18 @@ def problems(body):
     return flags
 
 
-def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
+def process(
+    doc,
+    indices,
+    opt,
+    tick,
+    resume=None,
+    save=None,
+    metrics=None,
+    *,
+    safe=False,
+    alternate=None,
+):
     started = time.monotonic()
     stats = metrics if metrics is not None else {}
     fragments = FragmentCache()
@@ -294,7 +305,7 @@ def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
     sources = []
     issues = []
     repeated = Counter()
-    if mode != "fast":
+    if not safe and mode != "fast":
         for i in indices[:40]:
             edge_cache[i] = set(edges(doc[i]))
             repeated.update(edge_cache[i])
@@ -302,11 +313,11 @@ def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
         k for k, v in repeated.items() if v >= max(3, min(40, len(indices)) * 0.45)
     }
     try:
-        headers = md.IdentifyHeaders(doc, pages=indices[:24])
+        headers = False if safe else md.IdentifyHeaders(doc, pages=indices[:24])
     except Exception:
         headers = False
     scans = joins = removed = 0
-    samples = {i: doc[i].get_text().strip() for i in indices[:8]}
+    samples = {} if safe else {i: doc[i].get_text().strip() for i in indices[:8]}
     digital_book = len(indices) > 8 and sum(map(bool, samples.values())) >= 5
     hints = Counter(vision.language(t) for t in samples.values() if len(t) > 60)
     hint = next((lang for lang, n in hints.most_common(1) if n >= 4), None)
@@ -334,130 +345,139 @@ def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
     )
     for n in range(len(parts), len(indices)):
         i = indices[n]
-        page = doc[i]
-        fragments.current = None
-        raw = samples[i] if i in samples else page.get_text().strip()
-        stats["step"] = "OCR" if mode == "ocr" or not raw else "Текст и вёрстка"
-        tick(n, len(indices))
         page_start = time.monotonic()
         old_scans = scans
-        body = raw
-        flags = []
-        layout = None
-        if raw and mode != "ocr":
-            layout = reading.reconstruct(page, fragments, flags, mode == "ara")
-        if layout:
-            body = clean_text(layout)
-            if flags:
+        if safe:
+            stats["step"] = f"Резервное чтение · стр. {i + 1}"
+            tick(n, len(indices))
+        if alternate is not None:
+            body, used, flags = alternate(i)
+            if used:
                 sources.append(i)
                 scans += 1
-        if raw and mode != "ocr" and not layout:
-            try:
-                body = (
-                    md.to_markdown(
-                        doc, pages=[i], hdr_info=headers, show_progress=False
-                    ).strip()
-                    or raw
-                )
-            except Exception:
-                flags.append("упрощённый текст")
-        # Formatting can lose a separate verse number or its enclosing marker.
-        # Prefer the source layer when this happens on a legible Arabic page.
-        if (
-            raw
-            and not layout
-            and mode != "ocr"
-            and ARABIC.search(raw)
-            and not BAD.search(raw)
-        ):
-            marks = r"\d+|[۝﴿﴾]"
-            if Counter(re.findall(marks, raw)) - Counter(re.findall(marks, body)):
-                body = raw
-        used = bool(layout)
-        if (
-            not layout
-            and mode not in ("ocr", "fast")
-            and (ARABIC.search(raw) or len(BAD.findall(raw)) >= 2)
-        ):
-            if mode == "ara" or suspect(raw) or suspect(body):
-                try:
-                    rebuilt, used = arabic_blocks(
-                        page, mode == "ara" or not suspect(raw), fragments
-                    )
-                    if used:
-                        body = rebuilt
-                        flags.append("арабский фрагмент · сверить")
-                        sources.append(i)
-                        scans += 1
-                except (RuntimeError, ValueError):
+        else:
+            page = doc[i]
+            fragments.current = None
+            raw = samples[i] if i in samples else page.get_text().strip()
+            stats["step"] = "OCR" if mode == "ocr" or not raw else "Текст и вёрстка"
+            tick(n, len(indices))
+            body = raw
+            flags = []
+            layout = None
+            if raw and mode != "ocr":
+                layout = reading.reconstruct(page, fragments, flags, mode == "ara")
+            if layout:
+                body = clean_text(layout)
+                if flags:
                     sources.append(i)
-                    flags.append("ошибка арабской вставки")
-        if not used and (
-            mode == "ocr"
-            or not body
-            or (len(raw) < 30 and page.get_images())
-            or (deep and len(BAD.findall(body)) > 3)
-        ):
-            try:
-                local = lang
-                if mode == "ara":
-                    local = "ara"
-                if lang == "auto" and len(raw) > 60 and mode != "ara":
-                    local = vision.language(raw)
-                if local == "auto" and hint and hint not in ("eng", "rus", "ara"):
-                    local = hint + "+rus+eng+ara"
-                stats["step"] = "OCR · " + local
-                tick(n, len(indices))
-                alt, confidence = vision.ocr(
-                    page,
-                    local,
-                    deep or (mode == "ai" and lang == "ara"),
-                    cache=fragments,
-                )
-                if (
-                    digital_book
-                    and not raw
-                    and mode != "ocr"
-                    and confidence < (80 if i == 0 or i >= len(doc) - 4 else 65)
-                ):
-                    flags.append("пропущено изображение с низкой оценкой OCR")
-                elif (
-                    alt
-                    and raw
-                    and mode != "ocr"
-                    and not BAD.search(raw)
-                    and (
-                        confidence < 60
-                        or (ARABIC.search(raw) and not ARABIC.search(alt))
-                    )
-                ):
-                    flags.append("сохранён исходный текст · сверить OCR")
-                elif alt:
-                    body = alt
                     scans += 1
-                    if confidence < 75:
-                        flags.append(f"низкая оценка OCR {confidence}/100")
-                    if ARABIC.search(body):
-                        if i not in sources:
+            if raw and mode != "ocr" and not layout:
+                try:
+                    body = (
+                        md.to_markdown(
+                            doc, pages=[i], hdr_info=headers, show_progress=False
+                        ).strip()
+                        or raw
+                    )
+                except Exception:
+                    flags.append("упрощённый текст")
+            # Formatting can lose a separate verse number or its enclosing marker.
+            # Prefer the source layer when this happens on a legible Arabic page.
+            if (
+                raw
+                and not layout
+                and mode != "ocr"
+                and ARABIC.search(raw)
+                and not BAD.search(raw)
+            ):
+                marks = r"\d+|[۝﴿﴾]"
+                if Counter(re.findall(marks, raw)) - Counter(re.findall(marks, body)):
+                    body = raw
+            used = bool(layout)
+            if (
+                not layout
+                and mode not in ("ocr", "fast")
+                and (ARABIC.search(raw) or len(BAD.findall(raw)) >= 2)
+            ):
+                if mode == "ara" or suspect(raw) or suspect(body):
+                    try:
+                        rebuilt, used = arabic_blocks(
+                            page, mode == "ara" or not suspect(raw), fragments
+                        )
+                        if used:
+                            body = rebuilt
+                            flags.append("арабский фрагмент · сверить")
                             sources.append(i)
-                        flags.append("арабский OCR · сверить")
+                            scans += 1
+                    except (RuntimeError, ValueError):
+                        sources.append(i)
+                        flags.append("ошибка арабской вставки")
+            if not used and (
+                mode == "ocr"
+                or not body
+                or (len(raw) < 30 and page.get_images())
+                or (deep and len(BAD.findall(body)) > 3)
+            ):
+                try:
+                    local = lang
+                    if mode == "ara":
+                        local = "ara"
+                    if lang == "auto" and len(raw) > 60 and mode != "ara":
+                        local = vision.language(raw)
+                    if local == "auto" and hint and hint not in ("eng", "rus", "ara"):
+                        local = hint + "+rus+eng+ara"
+                    stats["step"] = "OCR · " + local
+                    tick(n, len(indices))
+                    alt, confidence = vision.ocr(
+                        page,
+                        local,
+                        deep or (mode == "ai" and lang == "ara"),
+                        cache=fragments,
+                    )
+                    if (
+                        digital_book
+                        and not raw
+                        and mode != "ocr"
+                        and confidence < (80 if i == 0 or i >= len(doc) - 4 else 65)
+                    ):
+                        flags.append("пропущено изображение с низкой оценкой OCR")
+                    elif (
+                        alt
+                        and raw
+                        and mode != "ocr"
+                        and not BAD.search(raw)
+                        and (
+                            confidence < 60
+                            or (ARABIC.search(raw) and not ARABIC.search(alt))
+                        )
+                    ):
+                        flags.append("сохранён исходный текст · сверить OCR")
+                    elif alt:
+                        body = alt
+                        scans += 1
+                        if confidence < 75:
+                            flags.append(f"низкая оценка OCR {confidence}/100")
+                        if ARABIC.search(body):
+                            if i not in sources:
+                                sources.append(i)
+                            flags.append("арабский OCR · сверить")
+                    else:
+                        flags.append("OCR без результата")
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    flags.append("ошибка OCR")
+            if mode != "fast" and not layout:
+                edge = edge_cache[i] if i in edge_cache else set(edges(page))
+                drop = edge & margins
+                drop.update(x for x in edge if x == str(i + 1))
+                if ARABIC.search(body):
+                    drop = {x for x in drop if not re.search(r"\d|[۝﴿﴾]", x)}
+                old = body
+                body, count = reflow(body, drop, indent_starts(page) if raw else ())
+                if not body:
+                    body = old
                 else:
-                    flags.append("OCR без результата")
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                flags.append("ошибка OCR")
-        if mode != "fast" and not layout:
-            edge = edge_cache[i] if i in edge_cache else set(edges(page))
-            drop = edge & margins
-            drop.update(x for x in edge if x == str(i + 1))
-            if ARABIC.search(body):
-                drop = {x for x in drop if not re.search(r"\d|[۝﴿﴾]", x)}
-            old = body
-            body, count = reflow(body, drop, indent_starts(page) if raw else ())
-            if not body:
-                body = old
-            else:
-                removed += sum(x.strip("*# ") in drop for x in old.splitlines())
-            joins += count
+                    removed += sum(x.strip("*# ") in drop for x in old.splitlines())
+                joins += count
         if mode == "ai" and ARABIC.search(body) and reading.noise(body) > 0:
             flags.append("арабский фрагмент требует проверки")
         flags += problems(body)
@@ -473,7 +493,7 @@ def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
         if scans > old_scans:
             stats["ocr_time"] += time.monotonic() - page_start
         stats.update(ocr=scans, issues=len(issues), hits=fragments.hits)
-        if save and ((n + 1) % 10 == 0 or n + 1 == len(indices)):
+        if save and ((n + 1) % 10 == 0 or n + 1 == len(indices) or (safe and n < 10)):
             save(
                 dict(
                     parts=parts,
@@ -487,7 +507,7 @@ def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
                 )
             )
         tick(n + 1, len(indices))
-        if (n + 1) % 20 == 0:
+        if alternate is None and (n + 1) % 20 == 0:
             pdf.TOOLS.store_shrink(80)
     stats = f"Страниц — {len(parts)} · OCR — {scans} · слов — {sum(len(s.split()) for _, s in parts)} · проверить — {len(issues)}."
     report = [

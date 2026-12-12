@@ -156,7 +156,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 3.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
+    "PdfScan 3.1 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -308,7 +308,7 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 3.0 · {build} · Tanzil "
+            f"PdfScan 3.1 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -445,7 +445,7 @@ def convert_job(d, o, job):
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
-    status = reply("📖 PdfScan 3.0 · " + job["status"])
+    status = reply("📖 PdfScan 3.1 · " + job["status"])
     progress = Progress(OWNER, status["message_id"])
 
     live = d.live if large else {}

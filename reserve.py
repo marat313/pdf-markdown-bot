@@ -1,0 +1,134 @@
+"""Last-resort reader. All PDF parsing runs in independent Poppler processes."""
+
+import io
+import os
+import re
+import subprocess
+import unicodedata
+from PIL import Image
+import engine
+import vision
+
+ERRORS = (OSError, ValueError, subprocess.SubprocessError, RuntimeError)
+
+
+def call(*args):
+    return subprocess.run(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=90,
+        check=True,
+        env=dict(os.environ, LC_ALL="C"),
+    ).stdout
+
+
+def read(path, i, opt, illustrated):
+    page = str(i + 1)
+    bounds = ("-f", page, "-l", page)
+    raw = ""
+    try:
+        text = call(
+            "pdftotext", *bounds, "-layout", "-nopgbrk", "-enc", "UTF-8", path, "-"
+        ).decode()
+        text = re.sub("[\u202a-\u202e]", "", text)
+        text = re.sub(
+            "[\ufb50-\ufdff\ufe70-\ufefc]",
+            lambda m: unicodedata.normalize("NFKC", m[0]),
+            text,
+        )
+        raw = engine.clean_text(
+            "\n".join(line.strip() for line in text.splitlines()).strip()
+        )
+    except ERRORS:
+        pass
+    flags = []
+    bad = not raw or engine.suspect(raw)
+    if not bad and not illustrated and opt["mode"] != "ocr":
+        return engine.reflow(raw, set())[0], False, flags
+    try:
+        image = call(
+            "pdftoppm",
+            *bounds,
+            "-singlefile",
+            "-scale-to",
+            "3100",
+            "-gray",
+            "-png",
+            path,
+        )
+        with Image.open(io.BytesIO(image)) as im:
+            if im.getextrema() == (255, 255) and not raw:
+                return "", False, ["пустая страница"]
+            lang = "ara" if opt["mode"] == "ara" else opt["lang"]
+            alt, score = vision.read_page(
+                im.convert("L"), lang, opt["mode"] in ("max", "islam", "ara"), False
+            )
+        if alt and (
+            bad or opt["mode"] == "ocr" or len(raw) < 30 and len(alt) > len(raw) * 2
+        ):
+            if not raw or (
+                score >= 60
+                and (not engine.ARABIC.search(raw) or engine.ARABIC.search(alt))
+            ):
+                flags.append(f"OCR {score}/100")
+                return engine.reflow(alt, set())[0], True, flags
+        if illustrated:
+            flags.append("сверить изображения с оригиналом")
+    except ERRORS:
+        flags.append("ошибка OCR")
+    if raw:
+        return engine.reflow(raw, set())[0], False, flags
+    raise engine.InputError(
+        f"Не удалось прочитать страницу PDF {page} даже через Poppler. Проверь оригинал и диапазон страниц."
+    )
+
+
+def process(path, opt, tick, previous, save, metrics):
+    try:
+        info = call("pdfinfo", path).decode(errors="replace")
+        count = int(re.search(r"(?m)^Pages:\s+(\d+)", info)[1])
+    except (*ERRORS, TypeError):
+        raise engine.InputError(
+            "Poppler не смог открыть PDF. Проверь пароль и целостность файла."
+        ) from None
+    idx = engine.pages(opt["spec"], count)
+    if not 0 < len(idx) <= 1500:
+        raise engine.InputError("Выбери от 1 до 1500 страниц.")
+    try:
+        rows = call(
+            "pdfimages", "-f", str(idx[0] + 1), "-l", str(idx[-1] + 1), "-list", path
+        ).splitlines()
+        images = {
+            int(r[0]) - 1
+            for line in rows
+            if len(r := line.split()) > 4
+            and r[0].isdigit()
+            and r[2] == b"image"
+            and int(r[3]) >= 55
+        }
+    except ERRORS:
+        images = set(idx)
+    result = list(
+        engine.process(
+            None,
+            idx,
+            opt,
+            tick,
+            previous,
+            save,
+            metrics,
+            safe=True,
+            alternate=lambda i: read(path, i, opt, i in images),
+        )
+    )
+    result[1] += " Poppler · сверь арабские цитаты и изображения с оригиналом."
+    check_images = sorted(set(idx) & images)
+    if check_images:
+        numbers = ", ".join(str(i + 1) for i in check_images[:15])
+        result[1] += (
+            " Текст внутри изображений мог сохраниться не полностью. Стр. PDF с изображениями — "
+            + numbers
+            + ("…" if len(check_images) > 15 else ".")
+        )
+    return result

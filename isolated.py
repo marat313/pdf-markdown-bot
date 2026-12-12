@@ -19,7 +19,7 @@ def write_json(path, value):
     tmp.replace(path)
 
 
-def run(folder, path):
+def run(folder, path, backend="read"):
     options = json.loads((folder / "options").read_text())
 
     metrics = {}
@@ -32,6 +32,12 @@ def run(folder, path):
     def save(state):
         write_json(checkpoint, state)
 
+    if backend == "poppler":
+        import reserve
+
+        result = reserve.process(path, options, tick, previous, save, metrics)
+        write_json(folder / "result", result)
+        return
     with engine.pdf.open(str(path), filetype="pdf") as doc:
         if doc.needs_pass or not len(doc):
             raise InputError("Проверь пароль и страницы PDF.")
@@ -39,7 +45,9 @@ def run(folder, path):
         if not idx or len(idx) > 1500:
             raise InputError("Выбери от 1 до 1500 страниц в меню «Страницы».")
         tick(len(previous["parts"]) if previous else 0, len(idx))
-        result = engine.process(doc, idx, options, tick, previous, save, metrics)
+        result = engine.process(
+            doc, idx, options, tick, previous, save, metrics, safe=backend == "safe"
+        )
         write_json(folder / "result", result)
 
 
@@ -102,48 +110,67 @@ def convert(path, data, options, tick, check, stage):
         write_json(folder / "options", options)
         if getattr(tick, "resume", None):
             (folder / "checkpoint").write_bytes(tick.resume)
-        for attempt in range(2):
+        original = path
+        saved = folder / "checkpoint"
+        for backend in ("read", "safe", "poppler"):
             check()
+            if backend != "read":
+                for name in ("progress", "error", "result"):
+                    (folder / name).unlink(missing_ok=True)
+                done = (
+                    len(json.loads(saved.read_text())["parts"]) if saved.exists() else 0
+                )
+                if backend == "safe":
+                    stage(
+                        f"Пересобираю PDF без предварительного анализа. Сохранено страниц — {done}."
+                    )
+                    rebuilt = folder / "rebuilt.pdf"
+                    if (
+                        monitor(
+                            ["pdfunite", str(original), str(rebuilt)],
+                            folder,
+                            tick,
+                            check,
+                            "repair",
+                        )
+                        == 0
+                    ):
+                        path = rebuilt
+                else:
+                    path = original
+                    stage(f"Перехожу на Poppler. Сохранено страниц — {done}.")
+                check()
             code = monitor(
-                [sys.executable, __file__, str(folder), str(path)],
+                [sys.executable, __file__, str(folder), str(path), backend],
                 folder,
                 tick,
                 check,
-                "read",
+                backend,
             )
             check()
             if code == 0:
                 result = json.loads((folder / "result").read_text(encoding="utf8"))
                 if (folder / "error").exists():
+                    if backend == "safe":
+                        continue
                     raise InputError(result)
-                if attempt:
+                if backend == "safe":
                     result[1] += (
                         " Использована пересобранная копия PDF. Сверь сложные фрагменты."
+                        if path != original
+                        else " Резервное чтение без анализа заголовков."
                     )
                 return result
-            if attempt or code not in (-11, -6, 139, 134, 1, 124):
-                break
-            saved = folder / "checkpoint"
-            done = len(json.loads(saved.read_text())["parts"]) if saved.exists() else 0
-            stage(f"Пересобираю копию PDF. Сохранено страниц — {done}.")
-            for name in ("progress", "error", "result"):
-                (folder / name).unlink(missing_ok=True)
-            rebuilt = folder / "rebuilt.pdf"
-            if monitor(
-                ["pdfunite", str(path), str(rebuilt)], folder, tick, check, "repair"
-            ):
-                break
-            path = rebuilt
-            stage("Открываю пересобранную копию PDF…")
+        done = len(json.loads(saved.read_text())["parts"]) if saved.exists() else 0
         raise InputError(
-            "Обработка PDF прервалась. Попробуй выбрать несколько страниц или другую копию книги."
+            f"Обработка PDF прервалась и в резервном режиме. Сохранено на сервере до сбоя — {done} стр. Проверь прогресс в браузере."
         )
 
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
     try:
-        run(folder, Path(sys.argv[2]))
+        run(folder, Path(sys.argv[2]), sys.argv[3])
     except InputError as exc:
         (folder / "error").touch()
         write_json(folder / "result", str(exc))
