@@ -2,6 +2,17 @@
 
 Ветка подготовки. Для отдельного проекта в us-central1. Запускать из [Cloud Shell](https://shell.cloud.google.com/) после проверки условий оплаты и региона хранения. Понадобятся Git, Docker, gcloud и Python 3. Сервис принимает сообщения, а отдельное задание с 2 vCPU и 4 ГиБ выполняет конвертацию до двух часов. По умолчанию задания не перезапускаются платформой автоматически, чтобы избежать повторной отправки файлов.
 
+## С телефона
+
+[Скачайте ZIP из GitHub](https://github.com/marat313/pdf-markdown-bot/archive/refs/heads/cloud-run-prep.zip), загрузите через меню Cloud Shell в домашний каталог и выполните проверку без создания ресурсов. Git и SSH для этого варианта не нужны.
+
+```bash
+export PROJECT_ID='идентификатор-нового-проекта'
+work=$(mktemp -d) && unzip -q ~/pdf-markdown-bot-cloud-run-prep.zip -d "$work" && cd "$work/pdf-markdown-bot-cloud-run-prep" && bash cloud-run.sh check
+```
+
+После проверки условий оплаты в этом же каталоге можно выполнить `bash cloud-run.sh prepare`. Повторно клонировать проект не нужно.
+
 ## До переноса
 
 1. Создайте отдельный проект с [Cloud Billing](https://cloud.google.com/free/docs/free-cloud-features). Проверьте стоимость Cloud Run, Artifact Registry, Cloud Storage, исходящего трафика и Secret Manager. Обычные бюджетные уведомления не блокируют списания. Ограничение количества экземпляров приёмника не ограничивает число запущенных заданий. Отправляйте по одной книге. Не запускайте подготовку, если расходы неприемлемы.

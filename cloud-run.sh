@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only from a private checkout in Cloud Shell, in a dedicated project.
+# Run only from a private checkout or unpacked GitHub archive in Cloud Shell, in a dedicated project.
 set -euo pipefail
 set +x
 cd "$(dirname "$0")"
@@ -9,7 +9,7 @@ if [[ $MODE == plan ]]; then
   echo 'Plan only. No changes. HTTP: 0–1 instances. Conversion: 2 vCPU / 4 GiB, 2h timeout. Private storage in us-central1. Billing required.'
   exit 0
 fi
-[[ $MODE == prepare || $MODE == activate || $MODE == rollback ]] || exit 2
+[[ $MODE == check || $MODE == prepare || $MODE == activate || $MODE == rollback ]] || exit 2
 : "${PROJECT_ID:?Set PROJECT_ID for a new dedicated project first}"
 [[ $PROJECT_ID =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || exit 2
 export CLOUDSDK_CORE_PROJECT="$PROJECT_ID"
@@ -18,7 +18,21 @@ BUCKET="$PROJECT-pdfscan-files"
 JOB=pdfscan-worker
 WEB=pdfscan-web
 SECRET=pdfscan-token
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/pdfscan/app:$(git rev-parse --short HEAD)"
+if [[ $MODE == check || $MODE == prepare ]]; then
+  enabled=$(gcloud billing projects describe "$PROJECT" --quiet --format='value(billingEnabled)') || {
+    echo 'Не удалось проверить статус Billing. Ресурсы не созданы.'
+    exit 1
+  }
+  echo "$PROJECT billingEnabled=$enabled"
+  [[ ${enabled,,} == true ]] || exit 1
+  docker info >/dev/null
+  if [[ $MODE == check ]]; then
+    echo 'Проверка пройдена. Ресурсы не созданы.'
+    exit 0
+  fi
+  digest=$(sha256sum Dockerfile *.py upload.js | sha256sum)
+  IMAGE="$REGION-docker.pkg.dev/$PROJECT/pdfscan/app:${digest:0:16}"
+fi
 BASE="projects/$PROJECT/locations/$REGION/jobs/$JOB"
 if [[ $MODE != prepare ]]; then
   if [[ $MODE == activate ]]; then
