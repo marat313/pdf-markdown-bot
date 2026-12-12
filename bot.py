@@ -2,7 +2,7 @@ import os, re, time, json, threading, queue
 from pathlib import Path
 import requests
 import pymupdf as pdf
-import formats, vision, engine, study, uploads
+import formats, vision, engine, study, uploads, isolated
 import io, zipfile
 from engine import InputError, LIMIT, TOKEN, OWNER
 
@@ -53,7 +53,7 @@ class Progress:
     def __init__(self, uid, message_id):
         self.uid = uid
         self.message_id = message_id
-        self.started = self.last = time.monotonic()
+        self.processing = self.started = self.last = time.monotonic()
         self.total = 0
 
     def edit(self, text):
@@ -73,7 +73,7 @@ class Progress:
         self.total = total
         if not done:
             self.processing = now
-        if now - self.last < 5:
+        if done and now - self.last < 5:
             return
         self.last = now
         percent = done * 100 // total
@@ -147,7 +147,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 2.6 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
+    "PdfScan 2.7 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -299,7 +299,7 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 2.6 · {build} · Tanzil "
+            f"PdfScan 2.7 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -432,8 +432,16 @@ def dispatch(m):
 
 def convert_job(d, o, job):
     global last
-    status = reply("📖 PdfScan 2.6 · загружаю файл…")
+    large = isinstance(d, uploads.Book)
+    job["status"] = (
+        "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
+    )
+    status = reply("📖 PdfScan 2.7 · " + job["status"])
     progress = Progress(OWNER, status["message_id"])
+
+    def stage(message):
+        job["status"] = message
+        progress.edit(message)
 
     def tick(n, total):
         check()
@@ -458,7 +466,6 @@ def convert_job(d, o, job):
                         out.insert_pdf(src)
                 send("merged.pdf", out.tobytes(garbage=1, deflate=True))
             return
-        large = isinstance(d, uploads.Book)
         data = None if large else fetch(d)
         filename = d.name if large else (d.get("file_name") or "book.pdf")
         name = re.sub(r"[^\w .-]", "_", Path(filename).stem)[:85] or "book"
@@ -486,50 +493,66 @@ def convert_job(d, o, job):
                 )
             issues = []
         elif large or b"%PDF-" in data[:1024]:
-            with (
-                pdf.open(str(d.path))
-                if large
-                else pdf.open(stream=data, filetype="pdf")
-            ) as doc:
-                if doc.needs_pass or not len(doc):
-                    raise InputError("Проверь пароль и страницы PDF.")
-                idx = engine.pages(o["spec"], len(doc))
-                if op == "preview" and len(idx) > 3:
-                    idx = [idx[0], idx[len(idx) // 2], idx[-1]]
-                if len(idx) > 1500:
-                    raise InputError("Выбери до 1500 страниц за раз в меню «Страницы».")
-                if op in ("tables", "images", "split", "compress", "extract", "search"):
-                    suffix, buf = formats.tools(
-                        doc, idx, op, o["lang"], tick, o["size"]
-                    )
-                    if (
-                        op == "compress"
-                        and len(buf) >= len(data)
-                        and len(idx) == len(doc)
-                    ):
-                        return send(
-                            name + "-original.pdf",
-                            data,
-                            "Сжатие без потери качества не уменьшило размер.",
-                        )
-                    return send(name + "-" + op + "." + suffix, buf)
-                parts, note, report, _, issues = engine.process(doc, idx, o, tick)
-                counts["pages"] += len(idx)
-                if op == "batch":
-                    buf = io.BytesIO()
-                    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-                        for offset in range(0, len(parts), o["size"]):
-                            segment = parts[offset : offset + o["size"]]
-                            z.writestr(
-                                f"{segment[0][0] + 1}-{segment[-1][0] + 1}.md",
-                                engine.markdown_bytes(engine.assemble(segment)),
-                            )
-                    last = (d, o, issues)
-                    return send(name + ".zip", buf.getvalue(), note)
+            if op == "book":
+                if not large:
+                    stage("PDF получен. Открываю книгу…")
+                parts, note, report, _, issues = isolated.convert(
+                    d.path if large else None, data, o, tick, check, stage
+                )
+                counts["pages"] += len(parts)
                 text = engine.assemble(parts)
-                if op == "preview":
-                    name += "-preview"
-                    note += " /again — повторить файл с текущими настройками."
+                if progress.total and time.monotonic() - progress.started > 5:
+                    stage("Страницы обработаны. Формирую файл…")
+            else:
+                with pdf.open(stream=data, filetype="pdf") as doc:
+                    if doc.needs_pass or not len(doc):
+                        raise InputError("Проверь пароль и страницы PDF.")
+                    idx = engine.pages(o["spec"], len(doc))
+                    if op == "preview" and len(idx) > 3:
+                        idx = [idx[0], idx[len(idx) // 2], idx[-1]]
+                    if len(idx) > 1500:
+                        raise InputError(
+                            "Выбери до 1500 страниц за раз в меню «Страницы»."
+                        )
+                    if op in (
+                        "tables",
+                        "images",
+                        "split",
+                        "compress",
+                        "extract",
+                        "search",
+                    ):
+                        suffix, buf = formats.tools(
+                            doc, idx, op, o["lang"], tick, o["size"]
+                        )
+                        if (
+                            op == "compress"
+                            and len(buf) >= len(data)
+                            and len(idx) == len(doc)
+                        ):
+                            return send(
+                                name + "-original.pdf",
+                                data,
+                                "Сжатие без потери качества не уменьшило размер.",
+                            )
+                        return send(name + "-" + op + "." + suffix, buf)
+                    parts, note, report, _, issues = engine.process(doc, idx, o, tick)
+                    counts["pages"] += len(idx)
+                    if op == "batch":
+                        buf = io.BytesIO()
+                        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                            for offset in range(0, len(parts), o["size"]):
+                                segment = parts[offset : offset + o["size"]]
+                                z.writestr(
+                                    f"{segment[0][0] + 1}-{segment[-1][0] + 1}.md",
+                                    engine.markdown_bytes(engine.assemble(segment)),
+                                )
+                        last = (d, o, issues)
+                        return send(name + ".zip", buf.getvalue(), note)
+                    text = engine.assemble(parts)
+                    if op == "preview":
+                        name += "-preview"
+                        note += " /again — повторить файл с текущими настройками."
         else:
             raise InputError("Поддерживаются PDF, фото, MD, TXT, DOCX и EPUB.")
         last = None if large else (d, o, issues)
@@ -594,7 +617,8 @@ def worker():
             uploads.slot.release(d)
             active = None
             pending.task_done()
-            pdf.TOOLS.store_shrink(100)
+            if o["op"] != "book":
+                pdf.TOOLS.store_shrink(100)
 
 
 def handle(m):
