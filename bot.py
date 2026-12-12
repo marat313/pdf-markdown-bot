@@ -11,6 +11,38 @@ LIMIT = 19_000_000
 class InputError(Exception):
     pass
 
+def clean_text(text):
+    # Repair UTF-8 punctuation previously decoded as Windows-1251/1252.
+    for char in "‘’“”«»ʻʼ–—…№":
+        for codec in ("cp1251", "cp1252", "latin1"):
+            bad = char.encode().decode(codec, errors="replace")
+            if bad in text:
+                text = text.replace(bad, char)
+    text = re.sub(r"(?<=[oOgG])вЂ[□\x98]", "‘", text)
+    # Only reverse longer runs of corrupted Cyrillic if conversion is lossless.
+    def restore(match):
+        raw = match.group()
+        try:
+            fixed = raw.encode("cp1251").decode("utf-8")
+        except UnicodeError:
+            return raw
+        return fixed if re.fullmatch(r"[А-Яа-яЁёЎўҚқҒғҲҳ\u0600-\u06ff]+", fixed) else raw
+    return re.sub(r"(?:[РСТУШЩ][^\x00-\x7f]){2,}", restore, text)
+
+
+def markdown_bytes(text):
+    # A BOM lets viewers distinguish UTF-8 from legacy Cyrillic encodings.
+    return clean_text(text).encode("utf-8-sig")
+
+
+def repair_markdown(data):
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise InputError("Нужен исходный .md в UTF-8 или PDF.") from None
+    return markdown_bytes(text)
+
+
 def recognize(page):
     scale = min(3, 3800 / max(page.rect.width, page.rect.height, 1))
     pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY)
@@ -59,7 +91,7 @@ def convert(data, force=False, progress=None):
         note = f"Страниц — {len(doc)}. Обработано OCR — {scans}."
         if missing:
             note += " Без текста — " + ", ".join(map(str,missing[:30])) + ("…" if len(missing)>30 else "")
-        return ("\n\n---\n\n".join(parts)+"\n").encode(), note
+        return markdown_bytes("\n\n---\n\n".join(parts)+"\n"), note
 
 def api(method, files=None, **data):
     res = requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}",
@@ -117,10 +149,11 @@ def handle(m):
         return say("Доступ закрыт. Команда /id покажет твой ID.")
     d = m.get("document")
     if not d:
-        return say("Пришли PDF до 19 МБ и 500 страниц. Для принудительного распознавания добавь подпись /ocr к файлу.")
+        return say("Пришли PDF до 19 МБ и 500 страниц. Для исправления кодировки пришли файл .md. Для принудительного распознавания добавь подпись /ocr к файлу.")
     if d.get("file_size",0)>LIMIT:
-        return say("Раздели PDF на части до 19 МБ.")
-    status = say("📖 Загружаю PDF и готовлю страницы…")
+        return say("Раздели файл на части до 19 МБ.")
+    is_md = (d.get("file_name") or "").lower().endswith(".md")
+    status = say("Проверяю кодировку Markdown…" if is_md else "📖 Загружаю PDF и готовлю страницы…")
     progress = Progress(uid, status["message_id"])
 
     def fail(reason):
@@ -135,11 +168,20 @@ def handle(m):
             for chunk in r.iter_content(65536):
                 data.extend(chunk)
                 if len(data)>LIMIT:
-                    raise InputError("PDF превышает 19 МБ.")
-        output,note = convert(bytes(data),m.get("caption","").strip()=="/ocr", progress.page)
+                    raise InputError("Файл превышает 19 МБ.")
+
         name = re.sub(r"[^\w .-]", "_", Path(d.get("file_name") or "book.pdf").stem)[:100]
+        if is_md:
+            output = repair_markdown(bytes(data))
+            name += "-utf8"
+            note = "Markdown · UTF-8 с меткой кодировки"
+        else:
+            output,note = convert(bytes(data),m.get("caption","").strip()=="/ocr", progress.page)
         api("sendDocument",chat_id=uid,caption=note,
-            files={"document":(name+".md",output,"text/markdown")})
+            files={"document":(name+".md",output,"text/markdown; charset=utf-8")})
+        if is_md:
+            progress.edit("✅ Копия Markdown в UTF-8 отправлена.")
+            return
         elapsed = duration(time.monotonic() - progress.started)
         progress.edit(f"✅ Готово · 100%\n{'🟩'*10}\n📄 Обработано {progress.total} из {progress.total} страниц\n⏱ Затрачено {elapsed}")
     except InputError as e:
