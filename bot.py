@@ -101,9 +101,75 @@ def handle(m):
         print(type(e).__name__)
         say("Ошибка конвертации. Попробуй другой PDF или отправь часть книги.")
 
+def serve(url):
+    import hmac, json, threading, queue
+    from collections import deque
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    secret = hmac.digest(TOKEN.encode(), b"telegram-webhook-v1", "sha256").hex()
+    pending = queue.Queue(16)
+    seen = deque(maxlen=512)
+    lock = threading.Lock()
+
+    def worker():
+        while True:
+            message = pending.get()
+            try:
+                handle(message)
+            except Exception as exc:
+                print("Handler", type(exc).__name__)
+            finally:
+                pending.task_done()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, code):
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            self.reply(200 if self.path in ("/", "/health") else 404)
+
+        def do_POST(self):
+            supplied = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if self.path != "/telegram" or not hmac.compare_digest(supplied.encode(), secret.encode()):
+                return self.reply(403)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1048576:
+                    return self.reply(413)
+                update = json.loads(self.rfile.read(size))
+                key = int(update["update_id"])
+                message = update.get("message")
+            except (ValueError, KeyError, TypeError):
+                return self.reply(400)
+            with lock:
+                if message and key not in seen:
+                    try:
+                        pending.put_nowait(message)
+                    except queue.Full:
+                        return self.reply(503)
+                    seen.append(key)
+            self.reply(200)
+
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT","10000"))), Handler)
+    try:
+        api("setWebhook", url=url.rstrip("/")+"/telegram", secret_token=secret,
+            allowed_updates='["message"]', max_connections=1)
+    except requests.RequestException:
+        raise SystemExit("Webhook failed. Check BOT_TOKEN and network.") from None
+    threading.Thread(target=worker, daemon=True).start()
+    print("Webhook ready")
+    server.serve_forever()
+
 if __name__=="__main__":
     if not TOKEN:
         raise SystemExit("Задай BOT_TOKEN")
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        serve(os.environ["RENDER_EXTERNAL_URL"])
     offset = 0
     while True:
         try:
