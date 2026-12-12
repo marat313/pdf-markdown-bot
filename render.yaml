@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: pdf-markdown-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
