@@ -19,7 +19,7 @@ def recognize(page):
         input=pix.tobytes("png"), capture_output=True, check=True, timeout=90)
     return result.stdout.decode().strip()
 
-def convert(data, force=False):
+def convert(data, force=False, progress=None):
     if b"%PDF-" not in data[:1024]:
         raise InputError("Файл не похож на PDF.")
     with pdf.open(stream=data, filetype="pdf") as doc:
@@ -27,6 +27,8 @@ def convert(data, force=False):
             raise InputError("Сними пароль с PDF и отправь его снова.")
         if len(doc) > 500:
             raise InputError("Раздели книгу на части до 500 страниц.")
+        if progress:
+            progress(0, len(doc))
         headers = None if force else md.IdentifyHeaders(doc)
         parts, missing, scans = [], [], 0
         for i in range(len(doc)):
@@ -50,6 +52,8 @@ def convert(data, force=False):
                 missing.append(i+1)
                 body = "_Текст не извлечён._"
             parts.append(f"<!-- page {i+1} -->\n\n{body}")
+            if progress and i+1 < len(doc):
+                progress(i+1, len(doc))
         if len(missing)==len(doc):
             raise InputError("Текст не найден. Проверь качество скана и языки Tesseract.")
         note = f"Страниц — {len(doc)}. Обработано OCR — {scans}."
@@ -59,9 +63,46 @@ def convert(data, force=False):
 
 def api(method, files=None, **data):
     res = requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}",
-                        data=data, files=files, timeout=(10,100))
+                        data=data, files=files, timeout=(3,5) if method == "editMessageText" else (10,100))
     res.raise_for_status()
     return res.json()["result"]
+
+def duration(seconds):
+    minutes, seconds = divmod(max(1, round(seconds)), 60)
+    return f"{minutes} мин {seconds} с" if minutes else f"{seconds} с"
+
+
+class Progress:
+    def __init__(self, uid, message_id):
+        self.uid = uid
+        self.message_id = message_id
+        self.started = self.last = time.monotonic()
+        self.total = 0
+
+    def edit(self, text):
+        try:
+            api("editMessageText", chat_id=self.uid, message_id=self.message_id, text=text)
+            return True
+        except (requests.RequestException, ValueError, KeyError):
+            return False  # A missed update must never cancel conversion.
+
+    def page(self, done, total):
+        now = time.monotonic()
+        self.total = total
+        if not done:
+            self.processing = now
+        if now - self.last < 5:
+            return
+        self.last = now
+        percent = done * 100 // total
+        blocks = percent // 10
+        eta = "Оцениваю время…"
+        if done >= 2:
+            remaining = (now - self.processing) * (total - done) / done
+            eta = "Осталось примерно " + duration(remaining)
+        self.edit(f"📖 Обрабатываю PDF\n{'🟩'*blocks}{'⬜'* (10-blocks)} {percent}%"
+                  f"\n📄 Обработано {done} из {total} страниц\n⏱ {eta}")
+
 
 def handle(m):
     chat = m["chat"]
@@ -69,7 +110,7 @@ def handle(m):
         return
     uid = chat["id"]
     def say(text):
-        api("sendMessage", chat_id=uid, text=text)
+        return api("sendMessage", chat_id=uid, text=text)
     if m.get("text") == "/id":
         return say(f"Твой Telegram ID — {uid}")
     if str(uid) != OWNER:
@@ -79,7 +120,13 @@ def handle(m):
         return say("Пришли PDF до 19 МБ и 500 страниц. Для принудительного распознавания добавь подпись /ocr к файлу.")
     if d.get("file_size",0)>LIMIT:
         return say("Раздели PDF на части до 19 МБ.")
-    say("Обрабатываю PDF. Для сканов потребуется больше времени.")
+    status = say("📖 Загружаю PDF и готовлю страницы…")
+    progress = Progress(uid, status["message_id"])
+
+    def fail(reason):
+        if not progress.edit("⚠️ " + reason):
+            say(reason)
+
     try:
         path = api("getFile",file_id=d["file_id"])["file_path"]
         data = bytearray()
@@ -89,17 +136,19 @@ def handle(m):
                 data.extend(chunk)
                 if len(data)>LIMIT:
                     raise InputError("PDF превышает 19 МБ.")
-        output,note = convert(bytes(data),m.get("caption","").strip()=="/ocr")
+        output,note = convert(bytes(data),m.get("caption","").strip()=="/ocr", progress.page)
         name = re.sub(r"[^\w .-]", "_", Path(d.get("file_name") or "book.pdf").stem)[:100]
         api("sendDocument",chat_id=uid,caption=note,
             files={"document":(name+".md",output,"text/markdown")})
+        elapsed = duration(time.monotonic() - progress.started)
+        progress.edit(f"✅ Готово · 100%\n{'🟩'*10}\n📄 Обработано {progress.total} из {progress.total} страниц\n⏱ Затрачено {elapsed}")
     except InputError as e:
-        say(str(e))
+        fail(str(e))
     except requests.RequestException:
-        say("Ошибка передачи файла. Попробуй ещё раз позже.")
+        fail("Ошибка передачи файла. Попробуй ещё раз позже.")
     except Exception as e:
         print(type(e).__name__)
-        say("Ошибка конвертации. Попробуй другой PDF или отправь часть книги.")
+        fail("Ошибка конвертации. Попробуй другой PDF или отправь часть книги.")
 
 def serve(url):
     import hmac, json, threading, queue
@@ -180,3 +229,4 @@ if __name__=="__main__":
         except Exception as e:
             print("Telegram", type(e).__name__)
             time.sleep(5)
+
