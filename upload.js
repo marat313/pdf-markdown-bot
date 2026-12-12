@@ -44,6 +44,7 @@ async function follow(){
  go.textContent='Загружено';bar.value=100;
  for(;;){
   const s=await state();
+  if(s.cloud && s.queued){msg.textContent=s.status+' · Можно закрыть вкладку. Результат придёт в Telegram.';return}
   if(!s.queued)throw Error('Повтори загрузку.');
   if(s.data){
    await storage({seq:s.seq,data:s.data});
@@ -75,7 +76,7 @@ go.onclick=async()=>{
   uid=await sha(new TextEncoder().encode(parts.map(p=>p.hash).join('')));
   const status=await state();
   if(status.queued)return await follow();
-  const saved=await storage();
+  const saved=status.cloud?null:await storage();
   if(saved){
    const backup=Uint8Array.from(atob(saved.data),c=>c.charCodeAt(0));
    try{

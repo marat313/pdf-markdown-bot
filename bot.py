@@ -242,7 +242,12 @@ def parse(opts, caption):
     return opts
 
 
+gateway = None
+
+
 def enqueue(d, opts):
+    if gateway:
+        return gateway.enqueue(d, opts)
     pending.put_nowait((d, opts))
     if active or pending.qsize() > 1:
         try:
@@ -275,7 +280,7 @@ def dispatch(m):
         base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
         if not base.startswith("https://"):
             return reply("Нужен HTTPS-адрес веб-сервиса Render.")
-        token = uploads.slot.issue(state)
+        token = gateway.issue(state) if gateway else uploads.slot.issue(state)
         if not token:
             return reply("Большая книга уже в очереди или обрабатывается. /status")
         markup = {
@@ -284,6 +289,11 @@ def dispatch(m):
             ]
         }
         info = f"📚 PDF до 100 МБ · до 1500 страниц за раз.\n{state['mode']} · {state['fmt'].upper()} · {state['lang']} · страницы {state['spec'] or 'все'}\nСсылка на 30 минут. Не пересылай её. Новая ссылка отменяет предыдущую. Оставь страницу открытой для сохранения прогресса. После перезапуска выбери тот же PDF через /large в том же браузере с прежними настройками."
+        if gateway:
+            info = (
+                info.split("Оставь")[0]
+                + "После подтверждения загрузки вкладку можно закрыть. Обработка в Google Cloud, статус /status."
+            )
         state.update(op="book", spec="")
         waiting = False
         return api(
@@ -480,6 +490,9 @@ def convert_job(d, o, job):
                 live["backup"] = (len(json.loads(data)["parts"]), blob)
 
         tick.backup = backup
+
+    if hasattr(job, "attach"):
+        job.attach(tick)
 
     def process():
         nonlocal snapshot
@@ -723,6 +736,8 @@ def make_handler():
 
         def do_POST(self):
             if self.path == "/upload":
+                if gateway:
+                    return gateway.receive(self)
                 return uploads.receive(self, pending)
             supplied = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
             if self.path != "/telegram" or not hmac.compare_digest(
@@ -741,7 +756,10 @@ def make_handler():
             with lock:
                 if message and key not in seen:
                     try:
-                        handle(message)
+                        if gateway:
+                            gateway.message(key, message)
+                        else:
+                            handle(message)
                     except requests.RequestException:
                         return self.reply(503)
                     seen.append(key)
