@@ -103,6 +103,7 @@ def reconstruct(page, recognize, warnings, force=False):
                 and re.search(r"[\u0600-\u06ff]", s)
                 and not re.search("[а-яА-Я]", s)
                 and size >= 14
+                and (force or re.search("[�\ue000-\uf8ff]", s))
             ):
                 lines[index] = (y, "image", box, s, size)
     if not lines or not (known or any(x[1] in ("image", "raster") for x in lines)):
@@ -148,10 +149,18 @@ def reconstruct(page, recognize, warnings, force=False):
                         value = recognize(page, clip, "ara", "13")
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                     pass
+            if k == "image" and value:
+                value = recover_number(trace, box, value)
             letters = len(re.findall("[ء-ي]", value))
             if (
                 letters >= 3
-                and letters >= 0.7 * len(re.sub(r"[\s\u064b-\u065f]", "", value))
+                and letters
+                >= 0.7
+                * len(
+                    re.sub(
+                        r"[\s\u064b-\u065f]|۝\s*\d{1,3}|[﴿﴾(]\d{1,3}[﴿﴾)]", "", value
+                    )
+                )
                 and not re.search("[�a-zA-Zа-яА-Я]", value)
             ):
                 result.append(space(value))
@@ -165,3 +174,35 @@ def reconstruct(page, recognize, warnings, force=False):
         else:
             result.append(s)
     return "\n\n".join(result)
+
+
+def recover_number(trace, box, value):
+    """Prefer a unique, spatially ordered source number to a damaged OCR token."""
+    if not re.search(r"سورة|الآية|آية|آیه|[۝﴿﴾:]", value):
+        return value
+    cells = []
+    for span in trace:
+        for u, g, (x, y), bounds in span["chars"]:
+            if (
+                g >= 0
+                and chr(u).isdecimal()
+                and box.x0 - 1 <= x <= box.x1 + 1
+                and box.y0 <= y <= box.y1
+            ):
+                cells.append((x, y, bounds[2], chr(u)))
+    if not 1 <= len(cells) <= 3:
+        return value
+    cells.sort()
+    for prev, nxt in zip(cells, cells[1:]):
+        if abs(prev[1] - nxt[1]) > 1 or abs(prev[2] - nxt[0]) > 1.2:
+            return value
+    number = "".join(cell[-1] for cell in cells)
+    tokens = list(re.finditer(r"[\d؟?]+", value))
+    if (
+        len(tokens) != 1
+        or len(tokens[0][0]) != len(number)
+        or not any(c.isdecimal() for c in tokens[0][0])
+    ):
+        return value
+    m = tokens[0]
+    return value[: m.start()] + number + value[m.end() :]

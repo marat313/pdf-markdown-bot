@@ -145,9 +145,11 @@ def decode(trace, box):
     if not rows or len(matched) < 2:
         return None
     text = " ".join("".join(reversed(row)).strip() for line in rows for row in line)
+    # Numbers run left-to-right even in a visual right-to-left line.
+    text = re.sub(r"\d{2,}", lambda m: m[0][::-1], text)
     # Laam-alif ligatures carry the vowel of the laam.
     text = re.sub("ل@([َُِّْ]*)", r"ل\1ا", text)
     text = unicodedata.normalize("NFC", text)
-    if re.search(r"[^\u0600-\u06ff «»]", text):
+    if re.search(r"[^\u0600-\u06ff 0-9﴿﴾«»]", text):
         return None
     return text.strip()

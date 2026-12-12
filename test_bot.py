@@ -167,6 +167,81 @@ class Tests(unittest.TestCase):
             == 2
         )
 
+    def test_cross_language_pdf(self):
+        with pdf.open() as doc:
+            examples = [
+                ("Surah Al-Baqarah, verse 255", "2:255"),
+                ("(Anfol surasi, 60-oyat)", "8:60"),
+                ("Сура «Аль-Кахф», аяты 9–12", "18:9–12"),
+                ("(سورة البقرة، الآية ٢٥٥)", "2:255"),
+                ("[الكهف: ١٩]", "18:19"),
+                ("Bakara Suresi, 255. ayet", "2:255"),
+                ("Бакара сүрөсү, 255-аят", "2:255"),
+            ]
+            for t, _ in examples:
+                doc.new_page().insert_htmlbox(
+                    (50, 50, 530, 320), '<div dir="auto">' + t + "</div>"
+                )
+            parts, *_ = engine.process(doc, list(range(len(doc))), bot.DEFAULT, noop)
+            for i, body in parts:
+                self.assertIn(
+                    "[" + examples[i][1] + "]", checkrefs.number_references(body)
+                )
+            self.assertIn("٢٥٥", parts[3][1])
+            self.assertIn("١٩", parts[4][1])
+
+    def test_multilingual(self):
+        import citations
+
+        f = checkrefs.number_references
+        for row in (
+            citations.AR,
+            citations.EN,
+            citations.CY,
+            citations.UZ,
+            citations.TR,
+            citations.RU,
+        ):
+            for n, name in enumerate(row.split(), 1):
+                source = f"({name}, 1)"
+                self.assertEqual(f(source), source + f" [{n}:1]")
+        for source, label in [
+            ("Сура «Аль-Кахф», аяты 9–12", "18:9–12"),
+            ("(сура 2, аят 255)", "2:255"),
+            ("Surah Al-Baqarah, verse 255", "2:255"),
+            ("(سورة البقرة، الآية ٢٥٥)", "2:255"),
+            ("[الكهف: ١٩]", "18:19"),
+            ("سوره بقره، آیه ۲۵۵", "2:255"),
+            ("Бақара сүресі, 255-аят", "2:255"),
+            ("Бакара сүрөсү, 255-аят", "2:255"),
+            ("Bakara Suresi, 255. ayet", "2:255"),
+            ("(Anfol surasi, 60-oyat)", "8:60"),
+            ("(Каҳф,\n13–14)", "18:13–14"),
+        ]:
+            self.assertEqual(f(source), source + f" [{label}]")
+            self.assertEqual(f(f(source)), f(source))
+        for t in [
+            "Коран 2:255",
+            "[١٨:١٩]",
+            "(Каҳф, 111)",
+            "(Бухари, 12)",
+            "2026/12/12",
+            "(Nur, 500)",
+        ]:
+            self.assertEqual(f(t), t)
+
+    def test_verse_marker(self):
+        if not os.path.exists("q.txt"):
+            self.skipTest("Tanzil unavailable")
+        f = checkrefs.number_references
+        src = "قُلْ هُوَ اللَّهُ أَحَدٌ"
+        for marker in ["۝١", "﴿١﴾", "(1)", "[۱]"]:
+            text = src + " " + marker
+            self.assertEqual(f(text), text + " [112:1]")
+            self.assertEqual(f(f(text)), f(text))
+        for text in [src, src + " ۝٢", "فَبِأَيِّ آلَاءِ رَبِّكُمَا تُكَذِّبَانِ ۝١", "(255)"]:
+            self.assertEqual(f(text), text)
+
     def test_original(self):
         self.assertEqual(bot.DEFAULT["mode"], "original")
         self.assertEqual(

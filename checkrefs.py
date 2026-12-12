@@ -251,39 +251,13 @@ def check(text):
     return out
 
 
-# Only annotate explicit citations. Never use verse similarity to infer a number.
-_CITE = re.compile(
-    r"(?P<open>\([ \t]*)?(?<![\w-])(?P<name>[^\W\d_][\w’‘ʻʼ'-]{1,28})"
-    r"(?P<label>[ \t]+(?:сураси(?:нинг)?|surasi(?:ning)?))?"
-    r"(?:[ \t]*[,،:][ \t]*|(?<=нинг)[ \t]+|(?<=ning)[ \t]+)"
-    r"(?P<start>\d{1,3})(?:[ \t]*[-–—][ \t]*(?P<end>\d{1,3}))?"
-    r"(?!\d)(?P<suffix>[ \t]*[-–]?[ \t]*(?:оят|oyat)\w*)?"
-    r"(?![\w–—-])(?P<close>[ \t]*\))?",
-    re.I,
-)
+import citations
 
 
 def number_references(text):
     try:
         _, names = database()
+        text = citations.marked(text)
     except (OSError, ValueError, ET.ParseError):
         names = ALIASES
-
-    def add(m):
-        original = m[0]
-        if not (m["open"] and m["close"] or m["label"] and m["suffix"]):
-            return original
-        if re.match(
-            r"[ \t]*(?:\[\d+:|[-–—]\s*\d|,\s*\d)", text[m.end() : m.end() + 24]
-        ):
-            return original
-        name = m["name"].casefold().removeprefix("аль-").removeprefix("ал-")
-        n = names.get(name)
-        first = int(m["start"])
-        last = int(m["end"] or first)
-        if not n or not 1 <= first <= last <= LIMITS[n]:
-            return original
-        span = f"{first}–{last}" if m["end"] else str(first)
-        return original + f" [{n}:{span}]"
-
-    return _CITE.sub(add, text)
+    return citations.label(text, names, LIMITS)

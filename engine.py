@@ -59,7 +59,7 @@ def suspect(text):
     return bool(
         BAD.search(text)
         or re.search(r"[ﺀ-ﻼ][À-ɏ]", text)
-        or text.count("[") >= 3
+        or re.sub(r"\[\d+(?:[:/]\d+)?\]", "", text).count("[") >= 3
         or len(re.findall(r"(?<!\S)[ء-ي](?!\S)", text)) >= 4
     )
 
@@ -108,6 +108,8 @@ def arabic_blocks(page, force):
                 result = recognize(page, clip, "ara", "13")
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             result = ""
+        if result:
+            result = reading.recover_number(page.get_texttrace(), box, result)
         if len(re.findall(r"[ء-ي]", result)) >= 2 and not BAD.search(result):
             output.append("\n" + result + "\n")
         elif mixed or not suspect(value):
@@ -287,6 +289,18 @@ def process(doc, indices, opt, tick):
                 )
             except Exception:
                 flags.append("упрощённый текст")
+        # Formatting can lose a separate verse number or its enclosing marker.
+        # Prefer the source layer when this happens on a legible Arabic page.
+        if (
+            raw
+            and not layout
+            and mode != "ocr"
+            and ARABIC.search(raw)
+            and not BAD.search(raw)
+        ):
+            marks = r"\d+|[۝﴿﴾]"
+            if Counter(re.findall(marks, raw)) - Counter(re.findall(marks, body)):
+                body = raw
         used = bool(layout)
         if (
             not layout
@@ -342,6 +356,8 @@ def process(doc, indices, opt, tick):
         if mode != "fast" and not layout:
             drop = set(edges(page)) & margins
             drop.update(x for x in edges(page) if x == str(i + 1))
+            if ARABIC.search(body):
+                drop = {x for x in drop if not re.search(r"\d|[۝﴿﴾]", x)}
             old = body
             body, count = reflow(body, drop, indent_starts(page) if raw else ())
             if not body:
