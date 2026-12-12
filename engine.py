@@ -58,6 +58,7 @@ OTHER = re.compile(r"[A-Za-zА-Яа-яЁё]")
 def suspect(text):
     return bool(
         BAD.search(text)
+        or reading.noise(text) >= 5
         or re.search(r"[ﺀ-ﻼ][À-ɏ]", text)
         or re.sub(r"\[\d+(?:[:/]\d+)?\]", "", text).count("[") >= 3
         or len(re.findall(r"(?<!\S)[ء-ي](?!\S)", text)) >= 4
@@ -103,7 +104,11 @@ def arabic_blocks(page, force):
         clip = (box * page.rotation_matrix + (-5, -4, 5, 4)) & page.rect
         mixed = len(OTHER.findall(value)) > 3
         try:
-            result = recognize(page, clip, "ara+eng+rus" if mixed else "ara")
+            result = (
+                recognize(page, clip, "ara+eng+rus")
+                if mixed
+                else reading.best_arabic(page, clip, recognize)
+            )
             if not ARABIC.search(result) and box.height < 1.6 * max(1, line_height):
                 result = recognize(page, clip, "ara", "13")
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
@@ -112,7 +117,7 @@ def arabic_blocks(page, force):
             result = reading.recover_number(page.get_texttrace(), box, result)
         if len(re.findall(r"[ء-ي]", result)) >= 2 and not BAD.search(result):
             output.append("\n" + result + "\n")
-        elif mixed or not suspect(value):
+        else:
             output.append(value)
     return "\n".join(output).strip(), used
 
@@ -332,7 +337,9 @@ def process(doc, indices, opt, tick):
                     local = "ara"
                 if lang == "auto" and len(raw) > 60 and mode != "ara":
                     local = vision.language(raw)
-                alt, confidence = vision.ocr(page, local, deep)
+                alt, confidence = vision.ocr(
+                    page, local, deep or (mode == "ai" and lang == "ara")
+                )
                 if (
                     digital_book
                     and not raw
@@ -365,6 +372,8 @@ def process(doc, indices, opt, tick):
             else:
                 removed += sum(x.strip("*# ") in drop for x in old.splitlines())
             joins += count
+        if mode == "ai" and ARABIC.search(body) and reading.noise(body) > 0:
+            flags.append("арабский фрагмент требует проверки")
         flags += problems(body)
         if flags:
             issues.append(i)

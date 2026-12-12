@@ -2,7 +2,7 @@ import os, re, time, json, threading, queue
 from pathlib import Path
 import requests
 import pymupdf as pdf
-import formats, vision, engine
+import formats, vision, engine, study
 import io, zipfile
 from engine import InputError, LIMIT, TOKEN, OWNER
 
@@ -89,6 +89,7 @@ class Progress:
 
 
 MODES = {
+    "📘 Для ИИ": "ai",
     "📖 Оригинал": "original",
     "Стандарт": "standard",
     "⚡ Быстро": "fast",
@@ -132,12 +133,12 @@ LANGS = dict(
 )
 HOME = [
     ["📚 Режим", "📝 Формат", "🌐 Язык"],
-    ["👁 Проба 3 страниц", "📖 Оригинал"],
+    ["👁 Проба 3 страниц", "📘 Для ИИ", "📖 Оригинал"],
     ["🛠 Инструменты", "Страницы", "Настройки"],
     ["Статус", "Отмена", "Сброс"],
 ]
 DEFAULT = {
-    "mode": "original",
+    "mode": "ai",
     "lang": "auto",
     "fmt": "md",
     "op": "book",
@@ -145,7 +146,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 2.4 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию — Оригинал в Markdown. Сохраняю авторские цитаты и добавляю номера к явным ссылкам.\n"
+    "PdfScan 2.5 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -279,7 +280,7 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 2.4 · {build} · Tanzil "
+            f"PdfScan 2.5 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -323,7 +324,7 @@ def dispatch(m):
         )
     if text == "📚 Режим":
         return reply(
-            "Оригинал /original сохраняет цитаты без замены слов и огласовок по базе. К ссылкам добавляется номер вида [18:19]. Быстрый режим пропускает очистку. Максимум включает повторное OCR сканов. Исламский добавляет сверку ссылок. Скан OCR распознаёт всё заново.",
+            "Для ИИ /ai очищает Markdown и добавляет сверку с Tanzil. Оригинал /original сохраняет цитаты без замены слов и огласовок по базе. К ссылкам добавляется номер вида [18:19]. Быстрый режим пропускает очистку. Максимум включает повторное OCR сканов. Исламский добавляет сверку ссылок. Скан OCR распознаёт всё заново.",
             grid(MODES),
         )
     if text == "🌐 Язык":
@@ -344,8 +345,8 @@ def dispatch(m):
     if text == "Страницы":
         waiting = True
         return reply("Введи номера страниц PDF. Пример 1,13,50-55 или 101-")
-    if text == "/original":
-        state["mode"] = "original"
+    if text in ("/original", "/ai"):
+        state["mode"] = text[1:]
     elif text in MODES:
         state["mode"] = MODES[text]
     elif text in LANGS:
@@ -403,7 +404,7 @@ def dispatch(m):
 
 def convert_job(d, o, job):
     global last
-    status = reply("📖 PdfScan 2.4 · загружаю файл…")
+    status = reply("📖 PdfScan 2.5 · загружаю файл…")
     progress = Progress(OWNER, status["message_id"])
 
     def tick(n, total):
@@ -507,7 +508,10 @@ def convert_job(d, o, job):
             if op == "notes":
                 text = engine.footnotes(text)
                 note += " Только вероятные сноски."
-            if o["mode"] in ("original", "islam") and op in ("book", "preview"):
+            if o["mode"] == "ai" and fmt == "md" and op in ("book", "preview"):
+                text, summary = study.prepare(text)
+                note += " " + summary
+            elif o["mode"] in ("original", "islam", "ai") and op in ("book", "preview"):
                 text = engine.checkrefs.number_references(text)
             if not text.strip():
                 raise InputError(

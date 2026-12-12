@@ -117,9 +117,9 @@ AY = r"(?:аят(?:ы|тар|ов|а)?|оят(?:лар|ида|и)?|oyat(?:lar|id
 PREFIX = r"(?:сура|сүрө|сүре|surah?|sûre|سورة|سوره)"
 NUM = r"(?P<start>\d{1,3})(?:[ \t]*[-–—−][ \t]*(?P<end>\d{1,3}))?(?!\d)"
 NAMED = re.compile(
-    rf"(?<!\w)(?P<open>[(\[（]{S})?(?P<prefix>{PREFIX}\s+)?[«“\"]?(?P<name>{NAME})[»”\"]?"
+    rf"(?<!\w)(?P<open>[(\[（]{S})?(?P<prefix>{PREFIX}\s+)?[«“\"]?(?P<name>Оли[ \t\n-]+имрон|Oli[ \t-]+imron|{NAME})[»”\"]?"
     rf"(?P<label>\s+{LABEL})?{S}(?P<sep>[,،:/：.]|(?<=\s)){S}(?P<verse>{AY}\s+)?{NUM}"
-    rf"(?P<suffix>[ \t]*(?:[-–]|\.(?=\s*(?:ayet|âyet)))?[ \t]*{AY}\w*)?(?![\w–—-])(?P<close>[ \t]*[)\]）])?",
+    rf"(?P<suffix>[ \t]*(?:[-–]|\.(?=\s*(?:ayet|âyet)))?[ \t]*{AY}\w*)?(?![\w–—-])(?P<close>\.?[ \t]*[)\]）])?",
     re.I,
 )
 NUMBERED = re.compile(
@@ -146,6 +146,20 @@ def label(text, names, limits):
             or d["sep"] in (":", "：", "/")
         ):
             return m[0]
+        # A heading such as "Шарҳ:" followed by a numbered list is not a citation.
+        if not (
+            d.get("prefix")
+            or d.get("label")
+            or d.get("open")
+            or d.get("verse")
+            or d.get("suffix")
+        ):
+            if "\n" in m[0] or (
+                n == 94
+                and key(d["name"]) == key("Шарҳ")
+                and re.match(r"[.)]", text[m.end() : m.end() + 1])
+            ):
+                return m[0]
         first, last = int(d["start"]), int(d["end"] or d["start"])
         if not 1 <= first <= last <= limits[n]:
             return m[0]

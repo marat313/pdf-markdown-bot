@@ -19,6 +19,39 @@ def join(a, b):
     )
 
 
+def noise(text):
+    if not text.strip():
+        return 100
+    return (
+        5
+        * len(
+            re.findall(
+                r"[�□\ue000-\uf8ff©]|\[[\u064b-\u065f\u0670\u06d6-\u06ed ]+\]", text
+            )
+        )
+        + 3 * len(re.findall(r"(?:^|\s)[\u064b-\u0652]", text))
+        + len(re.findall(r"(?<!\S)[ء-ي](?!\S)", text)) // 3
+        + len(re.findall(r"[\u064b-\u0650]{2}", text))
+    )
+
+
+def best_arabic(page, clip, recognize):
+    candidates = []
+    for psm in ("6", "13" if clip.height < clip.width * 0.35 else "4", "11"):
+        try:
+            s = recognize(page, clip, "ara", psm)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            continue
+        count = len(re.findall("[ء-ي]", s))
+        if count < 2:
+            continue
+        score = noise(s) + len(re.findall("[A-Za-zА-Яа-я]", s))
+        candidates.append((count - 5 * score, s))
+        if not score and count >= 6:
+            break
+    return max(candidates, default=(0, ""), key=lambda pair: pair[0])[1]
+
+
 def reconstruct(page, recognize, warnings, force=False):
     lines = []
     flags = pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES
@@ -143,12 +176,7 @@ def reconstruct(page, recognize, warnings, force=False):
             clip = (box * page.rotation_matrix + (-3, -2, 3, 2)) & page.rect
             value = ""
             if not clip.is_empty:
-                try:
-                    value = recognize(page, clip, "ara", "6")
-                    if not value and clip.height < clip.width * 0.5:
-                        value = recognize(page, clip, "ara", "13")
-                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                    pass
+                value = best_arabic(page, clip, recognize)
             if k == "image" and value:
                 value = recover_number(trace, box, value)
             letters = len(re.findall("[ء-ي]", value))

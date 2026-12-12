@@ -242,8 +242,50 @@ class Tests(unittest.TestCase):
         for text in [src, src + " ۝٢", "فَبِأَيِّ آلَاءِ رَبِّكُمَا تُكَذِّبَانِ ۝١", "(255)"]:
             self.assertEqual(f(text), text)
 
+    def test_quality(self):
+        import study, reading
+
+        self.assertEqual(
+            study.cleanup("Ўзбeкистон Рeспубликаси\nбилан\nбоғлиқ"),
+            "Ўзбекистон Республикаси билан боғлиқ",
+        )
+        self.assertEqual(study.cleanup("**I боб. Кириш**"), "## I боб. Кириш")
+        self.assertEqual(study.cleanup("**_________________**"), "")
+        self.assertIn("1. Изоҳ", study.cleanup("Шарҳ:\n1 [94:1]. Изоҳ"))
+        self.assertNotIn("[94:1]", checkrefs.number_references("Шарҳ:\n1. Изоҳ"))
+        self.assertIn("[94:1]", checkrefs.number_references("(Шарҳ, 1)"))
+        self.assertIn("[3:85]", checkrefs.number_references("(Оли имрон .85)"))
+        bad = "كلام كلام [َ] كلام كلام"
+        self.assertEqual(study.cleanup(bad + "\n" + bad), bad)
+        with patch.object(engine, "recognize", side_effect=[bad, "السلام عليكم"]) as fn:
+            self.assertEqual(
+                reading.best_arabic(None, pdf.Rect(0, 0, 200, 30), fn), "السلام عليكم"
+            )
+        with patch.object(checkrefs, "database", side_effect=OSError):
+            body, note = study.prepare("Hello (Kahf, 19)")
+            self.assertIn("недоступна", note)
+            self.assertNotIn("⟦Q", body)
+
+    def test_verified_markdown(self):
+        import study
+
+        if not os.path.exists("q.txt"):
+            self.skipTest("Tanzil unavailable")
+        v, _ = checkrefs.database()
+        quote = " ".join(v[24, i] for i in (47, 48, 50))
+        result, note = study.prepare(quote + "\n\n(Нур. 47-51)")
+        author, app = result.split(study.MARKER)
+        self.assertIn(quote, author)
+        self.assertNotIn(v[24, 49], author)
+        self.assertIn("49, 51", app)
+        self.assertIn(v[24, 49], app)
+        self.assertIn("https://tanzil.net/#24:47", app)
+        self.assertEqual(study.prepare(result)[0], result)
+        self.assertIn("совпадает с огласовками", study.assess(v[4, 105], [v[4, 105]]))
+        self.assertIn("требуется", study.assess("فهو منهم", [v[5, 51]]))
+
     def test_original(self):
-        self.assertEqual(bot.DEFAULT["mode"], "original")
+        self.assertEqual(bot.DEFAULT["mode"], "ai")
         self.assertEqual(
             bot.parse(dict(bot.DEFAULT, mode="max"), "/original /md")["mode"],
             "original",

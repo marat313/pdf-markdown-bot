@@ -1,0 +1,269 @@
+"""One Markdown book with a clearly separated, source-attributed verification appendix."""
+
+from collections import Counter
+import re
+from difflib import SequenceMatcher
+import unicodedata as ud
+from pathlib import Path
+from xml.etree.ElementTree import ParseError
+import checkrefs
+import reading
+
+REF = re.compile(
+    r"(?<![!\w])[\[(](\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?[\])](?!\()|(?:Коран|Qur[’']?an|قرآن)\s+(\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?",
+    re.I,
+)
+CYR = re.compile("[А-Яа-яЁёҲҳЎўҒғҚқ]")
+AR = re.compile("[ء-غف-ي]")
+MIX = str.maketrans("aAceEoOpPxXyKMTBH", "аАсеЕоОрРхХуКМТВН")
+MARKER = "<!-- PdfScan:verification-v1 -->"
+
+
+def fix_word(m):
+    word = m[0]
+    if word in ("Бy", "Uлар"):
+        return {"Бy": "Бу", "Uлар": "Улар"}[word]
+    if len(CYR.findall(word)) >= 2 or (
+        len(word) >= 3 and CYR.search(word) and not re.search("[A-Za-z]{2}", word)
+    ):
+        fixed = word.translate(MIX)
+        if not re.search("[a-zA-Z]", fixed):
+            return fixed
+    return word
+
+
+def cleanup(text, variants=None):
+    # Repair an old false positive only in a commentary heading followed by a list.
+    text = re.sub(r"(?im)^(Шарҳ[ \t]*:[ \t]*\n[ \t]*1) \[94:1\](?=\.)", r"\1", text)
+    out = []
+    fence = False
+    for raw in text.splitlines():
+        if raw.lstrip().startswith(("~~~", chr(96) * 3)):
+            fence = not fence
+            out.append(raw)
+            continue
+        if fence or raw.startswith("    ") or "|" in raw or "://" in raw:
+            out.append(raw)
+            continue
+        s = raw.strip()
+        if re.fullmatch(r"\**_{10,}\**", s):
+            continue
+        if not s:
+            if out and out[-1]:
+                out.append("")
+            continue
+        s = re.sub(r"\b[^\W\d_]+\b", fix_word, s)
+        if re.fullmatch(r"\*\*.*\*\*", s):
+            s = s.replace("** **", " ")
+        h = s.strip("*_ ")
+        if len(h) < 125 and "..." not in h:
+            if re.fullmatch(
+                r"(?:[IVXІХ]+|[0-9]+)\s+(?:боб|бөлім|бап)\b.*|(?:Глава|Chapter|Боб)\s+[\dIVX]+\b.*|[А-ЯЁЎҚҲҒ]+ БЎЛИМ\b.*",
+                h,
+                re.I,
+            ):
+                s = "## " + h
+            elif re.fullmatch(
+                r"(?:\d+[ -]модда|(?:Статья|Article)\s+\d+)[. :]*", h, re.I
+            ):
+                s = "### " + h
+            elif re.fullmatch(r"(?:Шарҳ|Хулоса)\s*:", h):
+                s = "#### " + h
+        if s.startswith("#") and out and out[-1]:
+            out.append("")
+        prev = out[-1] if out else ""
+        if prev == s and AR.search(s) and len(s) >= 16 and reading.noise(s) > 0:
+            continue
+        # Keep the second reading available for review without repeating it in prose.
+        if (
+            variants is not None
+            and 35 < len(prev) < 600
+            and 35 < len(s) < 600
+            and AR.search(prev)
+            and AR.search(s)
+            and not CYR.search(prev + s)
+            and reading.noise(prev + s) > 0
+        ):
+            left, right = map(checkrefs.letters, (prev, s))
+            if (
+                min(len(left), len(right)) >= 28
+                and SequenceMatcher(None, left, right).ratio() >= 0.86
+            ):
+                variants.append(s)
+                out[-1] += f" ⟦V{len(variants)}⟧"
+                continue
+        if (
+            prev
+            and not prev.startswith(("#", ">", "- ", "* "))
+            and not prev.endswith(("  ", "\\"))
+            and re.search(r"[а-яёўқғҳ,]$", prev)
+            and re.match(r"[а-яёўқғҳ]", s)
+        ):
+            out[-1] = prev + " " + s
+        else:
+            out.append(s)
+        if s.startswith("#"):
+            out.append("")
+    return "\n".join(out).strip()
+
+
+def compact(s):
+    return "".join(ud.normalize("NFC", s).split())
+
+
+def assess(quote, verses):
+    if not quote:
+        return "нет привязанного арабского фрагмента"
+    full = " ".join(verses)
+    if compact(quote) == compact(full):
+        return "совпадает с огласовками без учёта пробелов"
+    q = checkrefs.letters(quote)
+    ref = checkrefs.letters(full)
+    if q and q == ref:
+        return "буквы совпадают, знаки или огласовки различаются"
+    if len(q) >= 10 and q in ref:
+        return "совпадает фрагмент по буквам"
+    return "требуется сверка"
+
+
+def unmatched(quote, verses, start):
+    # Approximate alignment is used for warnings only. Each matching position
+    # can support at most one verse, in source order.
+    def norm(x):
+        return re.sub("[اأإآٱ]", "", checkrefs.letters(x)).replace("ى", "ي")
+
+    texts = list(map(norm, verses))
+    ref = "".join(texts)
+    candidate = norm(quote)
+    if ref in candidate:
+        return []
+    if len(ref) * len(candidate) > 3500000:
+        return ["(длинный диапазон, нужна ручная проверка)"]
+    matched = bytearray(len(ref))
+    for a, b, n in SequenceMatcher(
+        None, ref, candidate, autojunk=False
+    ).get_matching_blocks():
+        if n >= 3:
+            matched[a : a + n] = bytes([1]) * n
+    pos = 0
+    missing = []
+    for i, verse in enumerate(texts, start):
+        end = pos + len(verse)
+        if sum(matched[pos:end]) < 0.4 * len(verse) and verse not in candidate:
+            missing.append(str(i))
+        pos = end
+    return missing
+
+
+def prepare(text):
+    if MARKER in text.splitlines():
+        return text, "Сверка уже включена."
+    variants = []
+    body = checkrefs.number_references(cleanup(text, variants))
+    try:
+        db, _ = checkrefs.database()
+    except (OSError, ValueError, ParseError):
+        db = {}
+    appendix = {}
+    counts = Counter()
+    result = []
+    prev_end = 0
+    serial = 0
+    for m in REF.finditer(body):
+        if (
+            not m[4]
+            and not re.search(
+                r"[ء-يА-Яа-яA-Za-z]", body[max(0, m.start() - 120) : m.start()]
+            )
+            and not re.search("[ء-ي]", body[m.end() : m.end() + 120])
+        ):
+            continue
+        a, b, c = m.groups()[:3] if m[1] else m.groups()[3:]
+        n, start, end = int(a), int(b), int(c or b)
+        if not (
+            0 < n < len(checkrefs.LIMITS) and 1 <= start <= end <= checkrefs.LIMITS[n]
+        ):
+            continue
+        if not db:
+            continue
+        if end - start >= 30 or serial >= 2000:
+            counts["skipped"] += 1
+            continue
+        before = body[max(prev_end, m.start() - 3500) : m.start()]
+        # A nearby passage is only a candidate, not evidence that the author cited it.
+        q = []
+        for line in reversed(before.splitlines()):
+            if line.startswith("#"):
+                break
+            if len(AR.findall(line)) >= 3 and len(CYR.findall(line)) < 6:
+                q.append(line)
+            elif q and line.strip():
+                break
+        quote = " ".join(reversed(q))
+        verses = [db[n, i] for i in range(start, end + 1)]
+        status = assess(quote, verses)
+        if start < end and quote:
+            missing = unmatched(quote, verses, start)
+            if missing:
+                status += ". Не удалось опознать в тексте номера " + ", ".join(missing)
+        counts[status.split(".")[0]] += 1
+        serial += 1
+        result.extend(
+            (
+                body[prev_end : m.end()],
+                f" ⟦Q{serial}"
+                + ("?" if status.startswith(("требуется", "нет ")) else "")
+                + "⟧",
+            )
+        )
+        prev_end = m.end()
+        label = f"{n}:{start}" + (f"–{end}" if start != end else "")
+        appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
+    result.append(body[prev_end:])
+    notes = []
+    if not db:
+        notes.append("База Tanzil недоступна. Сверка не выполнена.")
+    if counts["skipped"]:
+        notes.append(f"Пропущено ссылок из-за лимита — {counts['skipped']}.")
+    suspicious = sum(reading.noise(l) > 0 for l in body.splitlines() if AR.search(l))
+    if suspicious:
+        notes.append(
+            f"Строк с признаками ошибок арабского распознавания — {suspicious}."
+        )
+    if appendix or notes or variants:
+        result.extend(
+            [
+                "\n\n---\n\n",
+                MARKER,
+                "\n\n## Служебная сверка PdfScan\n\n",
+                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Полный текст аята может быть длиннее авторской цитаты. Переводы и хадисы не проверялись.\n\n",
+                "\n\n".join(notes),
+            ]
+        )
+    if variants:
+        result.append("\n\n### Возможные дубли распознавания\n")
+        for i, variant in enumerate(variants, 1):
+            result.append(f"\n**V{i}**\n\n{variant}\n")
+    if appendix:
+        result.append(
+            "\n\nИсточник — [Tanzil Project](https://tanzil.net/), Uthmani 1.1. Ниже приведены полные аяты.\n"
+        )
+        for label, items in appendix.items():
+            n, start, *tail = map(int, re.split("[:–]", label))
+            result.append(
+                f"\n### [{label}](https://tanzil.net/#{n}:{start})\n\n"
+                + "\n".join(items)
+                + "\n"
+            )
+            for i in range(start, (tail or [start])[0] + 1):
+                result.append(f"\n**{n}:{i}**\n\n{db[n, i]}\n")
+        notice = Path("q.txt").read_text().split("# PLEASE DO NOT REMOVE", 1)
+        if len(notice) == 2:
+            result.append(
+                "\n~~~text\n# PLEASE DO NOT REMOVE" + notice[1].rstrip() + "\n~~~\n"
+            )
+    return (
+        "".join(result).rstrip() + "\n",
+        f"Сверено ссылок — {serial}. Расхождений — {counts['требуется сверка']}. Без цитаты рядом — {counts['нет привязанного арабского фрагмента']}. "
+        + " ".join(notes),
+    )

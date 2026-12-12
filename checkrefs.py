@@ -7,6 +7,11 @@ import xml.etree.ElementTree as ET
 
 
 ALIASES = {
+    "соффат": 37,
+    "шуъаро": 26,
+    "саф": 61,
+    "мужадала": 58,
+    "қасос": 28,
     "лайл": 92,
     "ғофир": 40,
     "ҳижр": 15,
@@ -226,6 +231,8 @@ def check(text):
     out = []
     pattern = r"(?<!\w)(\d{1,3}(?=\s*:)|[^\W\d_][\w-]{1,24})(?:\s+сураси)?\s*[:,،]\s*(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?(?!\d)"
     for m in re.finditer(pattern, text):
+        if "\n" in m[0] and m[1].casefold() == "шарҳ":
+            continue
         title = m[1].casefold().removeprefix("аль-")
         n = int(title) if title.isdecimal() else names.get(title)
         start, end = int(m[2]), int(m[3] or m[2])
