@@ -2,7 +2,7 @@ import os, re, time, json, threading, queue
 from pathlib import Path
 import requests
 import pymupdf as pdf
-import formats, vision, engine, study
+import formats, vision, engine, study, uploads
 import io, zipfile
 from engine import InputError, LIMIT, TOKEN, OWNER
 
@@ -135,6 +135,7 @@ HOME = [
     ["📚 Режим", "📝 Формат", "🌐 Язык"],
     ["👁 Проба 3 страниц", "📘 Для ИИ", "📖 Оригинал"],
     ["🛠 Инструменты", "Страницы", "Настройки"],
+    ["📚 Большая книга"],
     ["Статус", "Отмена", "Сброс"],
 ]
 DEFAULT = {
@@ -146,7 +147,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 2.5 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
+    "PdfScan 2.6 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -209,7 +210,7 @@ def send(name, buf, note=""):
 
 def fetch(d):
     if d.get("file_size", 0) > LIMIT:
-        raise InputError("Лимит одного файла — 19 МБ.")
+        raise InputError("Напрямую до 19 МБ. Для PDF до 100 МБ нажми /large.")
     path = api("getFile", file_id=d["file_id"])["file_path"]
     data = bytearray()
     with requests.get(
@@ -276,15 +277,34 @@ def dispatch(m):
             chat_id=uid,
             text="Доступ закрыт. Команда /id покажет твой ID.",
         )
+    if text in ("/large", "📚 Большая книга"):
+        base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+        if not base.startswith("https://"):
+            return reply("Нужен HTTPS-адрес веб-сервиса Render.")
+        token = uploads.slot.issue(state)
+        if not token:
+            return reply("Большая книга уже в очереди или обрабатывается. /status")
+        markup = {
+            "inline_keyboard": [
+                [{"text": "Выбрать PDF до 100 МБ", "url": base + "/upload#" + token}]
+            ]
+        }
+        info = f"📚 PDF до 100 МБ · до 1500 страниц за раз.\n{state['mode']} · {state['fmt'].upper()} · {state['lang']} · страницы {state['spec'] or 'все'}\nСсылка на 30 минут. Не пересылай её. Новая ссылка отменяет предыдущую. После загрузки результат придёт сюда."
+        state.update(op="book", spec="")
+        waiting = False
+        return api(
+            "sendMessage", chat_id=OWNER, text=info, reply_markup=json.dumps(markup)
+        )
     if text == "/version":
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 2.5 · {build} · Tanzil "
+            f"PdfScan 2.6 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
     if text in ["/cancel", "Отмена"]:
+        uploads.slot.cancel()
         if active:
             stop.set()
             return reply("Остановлю после текущего этапа. /clear очищает очередь.")
@@ -293,9 +313,11 @@ def dispatch(m):
         waiting = False
         return reply("Нет активной конвертации. Выбор инструмента отменён.", HOME)
     if text == "/clear":
+        uploads.slot.cancel()
         while True:
             try:
-                pending.get_nowait()
+                item, _ = pending.get_nowait()
+                uploads.slot.release(item)
                 pending.task_done()
             except queue.Empty:
                 break
@@ -389,6 +411,12 @@ def dispatch(m):
             d = dict(m["photo"][-1], file_name="photo.jpg")
         if not d:
             return reply(HELP, HOME)
+        if d.get("file_size", 0) > LIMIT and (
+            d.get("file_name") or ""
+        ).lower().endswith(".pdf"):
+            return reply(
+                "Для PDF до 100 МБ нажми /large. Затем выбери файл на странице.", HOME
+            )
         if state["op"] == "merge":
             if len(merge) >= 8 or not d.get("file_name", "").lower().endswith(".pdf"):
                 return reply("Можно добавить до восьми PDF.")
@@ -404,7 +432,7 @@ def dispatch(m):
 
 def convert_job(d, o, job):
     global last
-    status = reply("📖 PdfScan 2.5 · загружаю файл…")
+    status = reply("📖 PdfScan 2.6 · загружаю файл…")
     progress = Progress(OWNER, status["message_id"])
 
     def tick(n, total):
@@ -430,12 +458,11 @@ def convert_job(d, o, job):
                         out.insert_pdf(src)
                 send("merged.pdf", out.tobytes(garbage=1, deflate=True))
             return
-        data = fetch(d)
-        name = (
-            re.sub(r"[^\w .-]", "_", Path(d.get("file_name") or "book.pdf").stem)[:85]
-            or "book"
-        )
-        ext = Path(d.get("file_name") or "book.pdf").suffix.lower()[1:]
+        large = isinstance(d, uploads.Book)
+        data = None if large else fetch(d)
+        filename = d.name if large else (d.get("file_name") or "book.pdf")
+        name = re.sub(r"[^\w .-]", "_", Path(filename).stem)[:85] or "book"
+        ext = Path(filename).suffix.lower()[1:]
         op = o["op"]
         fmt = o["fmt"]
         if ext in ("jpg", "jpeg", "png", "webp", "tiff", "bmp"):
@@ -458,15 +485,19 @@ def convert_job(d, o, job):
                     engine.checkrefs.check(text)
                 )
             issues = []
-        elif b"%PDF-" in data[:1024]:
-            with pdf.open(stream=data, filetype="pdf") as doc:
+        elif large or b"%PDF-" in data[:1024]:
+            with (
+                pdf.open(str(d.path))
+                if large
+                else pdf.open(stream=data, filetype="pdf")
+            ) as doc:
                 if doc.needs_pass or not len(doc):
                     raise InputError("Проверь пароль и страницы PDF.")
                 idx = engine.pages(o["spec"], len(doc))
                 if op == "preview" and len(idx) > 3:
                     idx = [idx[0], idx[len(idx) // 2], idx[-1]]
-                if len(idx) > 500:
-                    raise InputError("Выбери до 500 страниц за раз.")
+                if len(idx) > 1500:
+                    raise InputError("Выбери до 1500 страниц за раз в меню «Страницы».")
                 if op in ("tables", "images", "split", "compress", "extract", "search"):
                     suffix, buf = formats.tools(
                         doc, idx, op, o["lang"], tick, o["size"]
@@ -501,7 +532,7 @@ def convert_job(d, o, job):
                     note += " /again — повторить файл с текущими настройками."
         else:
             raise InputError("Поддерживаются PDF, фото, MD, TXT, DOCX и EPUB.")
-        last = (d, o, issues)
+        last = None if large else (d, o, issues)
         if op in ("chapters", "chunks"):
             send(name + ".zip", engine.chunks(text, op, 30000), note)
         elif op != "report":
@@ -560,6 +591,7 @@ def worker():
         except Exception as exc:
             print("Worker", type(exc).__name__)
         finally:
+            uploads.slot.release(d)
             active = None
             pending.task_done()
             pdf.TOOLS.store_shrink(100)
@@ -575,12 +607,18 @@ def handle(m):
             reply("Очередь заполнена. /status")
 
 
-def serve(url):
+def webhook_secret():
+    import hmac
+
+    return hmac.digest(TOKEN.encode(), b"telegram-webhook-v1", "sha256").hex()
+
+
+def make_handler():
     import hmac, json, threading
     from collections import deque
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
 
-    secret = hmac.digest(TOKEN.encode(), b"telegram-webhook-v1", "sha256").hex()
+    secret = webhook_secret()
     seen = deque(maxlen=512)
     lock = threading.Lock()
 
@@ -594,9 +632,13 @@ def serve(url):
             self.end_headers()
 
         def do_GET(self):
+            if self.path == "/upload":
+                return uploads.respond(self, 200, uploads.PAGE, "text/html")
             self.reply(200 if self.path in ("/", "/health") else 404)
 
         def do_POST(self):
+            if self.path == "/upload":
+                return uploads.receive(self, pending)
             supplied = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
             if self.path != "/telegram" or not hmac.compare_digest(
                 supplied.encode(), secret.encode()
@@ -620,6 +662,14 @@ def serve(url):
                     seen.append(key)
             self.reply(200)
 
+    return Handler
+
+
+def serve(url):
+    from http.server import ThreadingHTTPServer
+
+    Handler = make_handler()
+    secret = webhook_secret()
     server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "10000"))), Handler)
     try:
         api(
