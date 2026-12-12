@@ -63,9 +63,14 @@ go.onclick=async()=>{
  try{
   const file=input.files[0],parts=[];
   msg.textContent='Проверяю PDF…';
-  for(let offset=0;offset<file.size;offset+=part){
-   const blob=file.slice(offset,offset+part);
-   parts.push({offset,blob,hash:await sha(await blob.arrayBuffer())})
+  for(let offset=0;offset<file.size;offset+=2*part){
+   const positions=[offset,offset+part].filter(i=>i<file.size);
+   const batch=await Promise.all(positions.map(async pos=>{
+    const blob=file.slice(pos,pos+part);
+    return {offset:pos,blob,hash:await sha(await blob.arrayBuffer())}
+   }));
+   parts.push(...batch);
+   msg.textContent='Проверяю PDF · '+Math.floor(100*Math.min(offset+2*part,file.size)/file.size)+'%';
   }
   uid=await sha(new TextEncoder().encode(parts.map(p=>p.hash).join('')));
   const status=await state();
@@ -93,7 +98,8 @@ go.onclick=async()=>{
   }
   if(!initial)await send(todo.shift());
   const worker=async()=>{while(todo.length&&!failed&&!queued){try{await send(todo.shift())}catch(e){failed=e}}};
-  await Promise.all([worker(),worker()]);
+  const parallel=done>0 && (performance.now()-start<3500 || initial>0) && !navigator.connection?.saveData ? 3 : 2;
+  await Promise.all(Array.from({length:parallel},worker));
   if(failed&&!queued)throw failed;
   if(!queued)await send(parts.at(-1));
   await follow();

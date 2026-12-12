@@ -6,5 +6,6 @@ COPY resources.py .
 RUN python resources.py
 COPY *.py upload.js ./
 ENV OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
-USER 10001
+RUN install -d -m 700 -o 10001 -g 10001 /state
+USER 10001:10001
 CMD ["python","-u","bot.py"]

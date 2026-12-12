@@ -1,10 +1,11 @@
 import os, re, time, json, threading, queue
 from pathlib import Path
 import requests
+import transport
 import pymupdf as pdf
 import formats, vision, engine, study, uploads, isolated
 import io, zipfile
-from engine import InputError, LIMIT, TOKEN, OWNER
+from engine import InputError, TOKEN, OWNER
 
 
 def api(method, files=None, **data):
@@ -33,15 +34,7 @@ def api(method, files=None, **data):
             time.sleep(delay)
 
 
-def request(method, files=None, **data):
-    res = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/{method}",
-        data=data,
-        files=files,
-        timeout=(3, 5) if method == "editMessageText" else (10, 100),
-    )
-    res.raise_for_status()
-    return res.json()["result"]
+request = transport.request
 
 
 def duration(seconds):
@@ -156,7 +149,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 3.1 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
+    "PdfScan 4.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. В облачном режиме — до 20 МБ напрямую, до 100 МБ через /large. В локальном режиме — PDF до 100 МБ прямо в чат. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -218,20 +211,7 @@ def send(name, buf, note=""):
 
 
 def fetch(d):
-    if d.get("file_size", 0) > LIMIT:
-        raise InputError("Напрямую до 19 МБ. Для PDF до 100 МБ нажми /large.")
-    path = api("getFile", file_id=d["file_id"])["file_path"]
-    data = bytearray()
-    with requests.get(
-        f"https://api.telegram.org/file/bot{TOKEN}/{path}", stream=True, timeout=60
-    ) as r:
-        r.raise_for_status()
-        for chunk in r.iter_content(65536):
-            check()
-            data.extend(chunk)
-            if len(data) > LIMIT:
-                raise InputError("Лимит — 19 МБ.")
-    return bytes(data)
+    return transport.fetch(d, api, check)
 
 
 def parse(opts, caption):
@@ -286,6 +266,11 @@ def dispatch(m):
             chat_id=uid,
             text="Доступ закрыт. Команда /id покажет твой ID.",
         )
+    if transport.LOCAL and text in ("/large", "📚 Большая книга"):
+        return reply(
+            "Пришли PDF до 100 МБ прямо сюда как документ. До 1500 страниц за раз.",
+            HOME,
+        )
     if text in ("/large", "📚 Большая книга"):
         base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
         if not base.startswith("https://"):
@@ -308,7 +293,9 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 3.1 · {build} · Tanzil "
+            f"PdfScan 4.0 · {build} · "
+            + ("Локальный API · 100 МБ" if transport.LOCAL else "Облачный API · 20 МБ")
+            + " · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -420,12 +407,18 @@ def dispatch(m):
             d = dict(m["photo"][-1], file_name="photo.jpg")
         if not d:
             return reply(HELP, HOME)
-        if d.get("file_size", 0) > LIMIT and (
-            d.get("file_name") or ""
-        ).lower().endswith(".pdf"):
-            return reply(
-                "Для PDF до 100 МБ нажми /large. Затем выбери файл на странице.", HOME
-            )
+        if d.get("file_size", 0) > transport.CLOUD_LIMIT:
+            if (
+                not (d.get("file_name") or "").lower().endswith(".pdf")
+                or state["op"] != "book"
+            ):
+                return reply(
+                    "Для файлов больше 20 МБ выбери обычную конвертацию PDF.", HOME
+                )
+            if d["file_size"] > transport.BOOK_LIMIT:
+                return reply("Лимит книги — 100 МБ.", HOME)
+            if not transport.LOCAL:
+                return dispatch({"chat": m["chat"], "text": "/large"})
         if state["op"] == "merge":
             if len(merge) >= 8 or not d.get("file_name", "").lower().endswith(".pdf"):
                 return reply("Можно добавить до восьми PDF.")
@@ -442,10 +435,17 @@ def dispatch(m):
 def convert_job(d, o, job):
     global last
     large = isinstance(d, uploads.Book)
+    direct = (
+        transport.LOCAL
+        and isinstance(d, dict)
+        and o["op"] == "book"
+        and (d.get("file_name") or "").lower().endswith(".pdf")
+    )
+    snapshot = None
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
-    status = reply("📖 PdfScan 3.1 · " + job["status"])
+    status = reply("📖 PdfScan 4.0 · " + job["status"])
     progress = Progress(OWNER, status["message_id"])
 
     live = d.live if large else {}
@@ -482,6 +482,7 @@ def convert_job(d, o, job):
         tick.backup = backup
 
     def process():
+        nonlocal snapshot
         global last
         if isinstance(d, list):
             with pdf.open() as out:
@@ -498,7 +499,12 @@ def convert_job(d, o, job):
                         out.insert_pdf(src)
                 send("merged.pdf", out.tobytes(garbage=1, deflate=True))
             return
-        data = None if large else fetch(d)
+        source = d.path if large else None
+        if direct:
+            source = transport.book_path(d, api)
+            times["Получение из Telegram"] = time.monotonic() - progress.started
+            snapshot = transport.attach_checkpoint(source, o, tick, check)
+        data = None if source else fetch(d)
         filename = d.name if large else (d.get("file_name") or "book.pdf")
         name = re.sub(r"[^\w .-]", "_", Path(filename).stem)[:85] or "book"
         ext = Path(filename).suffix.lower()[1:]
@@ -524,13 +530,13 @@ def convert_job(d, o, job):
                     engine.checkrefs.check(text)
                 )
             issues = []
-        elif large or b"%PDF-" in data[:1024]:
+        elif source or b"%PDF-" in data[:1024]:
             if op == "book":
                 if not large:
                     stage("PDF получен. Открываю книгу…")
                 started = time.monotonic()
                 parts, note, report, _, issues = isolated.convert(
-                    d.path if large else None, data, o, tick, check, stage
+                    source, data, o, tick, check, stage
                 )
                 times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
@@ -622,6 +628,11 @@ def convert_job(d, o, job):
 
     try:
         process()
+        if snapshot:
+            try:
+                snapshot.unlink(missing_ok=True)
+            except OSError:
+                print("Checkpoint cleanup deferred")
         counts["done"] += 1
         live.update(status="Готово · результат в Telegram", end="ok")
         live.pop("backup", None)
@@ -763,7 +774,12 @@ def serve(url):
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Задай BOT_TOKEN")
-    if os.getenv("RENDER_EXTERNAL_URL"):
+    if transport.LOCAL:
+        if not OWNER:
+            raise SystemExit("Задай OWNER_ID")
+        api("deleteWebhook", drop_pending_updates=False)
+        print("Local Bot API ready", flush=True)
+    elif os.getenv("RENDER_EXTERNAL_URL"):
         serve(os.environ["RENDER_EXTERNAL_URL"])
     threading.Thread(target=worker, daemon=True).start()
     offset = 0
@@ -775,4 +791,5 @@ if __name__ == "__main__":
                     handle(update["message"])
         except Exception as e:
             print("Telegram", type(e).__name__)
+            time.sleep(2)
             time.sleep(5)

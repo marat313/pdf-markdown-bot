@@ -5,7 +5,6 @@ import pymupdf4llm as md
 
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER = os.getenv("OWNER_ID", "").strip()
-LIMIT = 19_000_000
 
 
 class InputError(Exception):
@@ -278,20 +277,8 @@ def problems(body):
     return flags
 
 
-def process(
-    doc,
-    indices,
-    opt,
-    tick,
-    resume=None,
-    save=None,
-    metrics=None,
-    *,
-    safe=False,
-    alternate=None,
-):
-    started = time.monotonic()
-    stats = metrics if metrics is not None else {}
+def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
+    """Own all PDF objects and OCR caches inside one process."""
     fragments = FragmentCache()
     samples = {}
     edge_cache = {}
@@ -299,11 +286,6 @@ def process(
     mode = opt["mode"]
     deep = mode in ("max", "islam")
     lang = opt["lang"]
-    notes = []
-    refs = []
-    parts = []
-    sources = []
-    issues = []
     repeated = Counter()
     if not safe and mode != "fast":
         for i in indices[:40]:
@@ -316,37 +298,17 @@ def process(
         headers = False if safe else md.IdentifyHeaders(doc, pages=indices[:24])
     except Exception:
         headers = False
-    scans = joins = removed = 0
     samples = {} if safe else {i: doc[i].get_text().strip() for i in indices[:8]}
     digital_book = len(indices) > 8 and sum(map(bool, samples.values())) >= 5
     hints = Counter(vision.language(t) for t in samples.values() if len(t) > 60)
     hint = next((lang for lang, n in hints.most_common(1) if n >= 4), None)
-    if resume and [p[0] for p in resume["parts"]] == indices[: len(resume["parts"])]:
-        parts, sources, issues, notes, refs, scans, joins, removed = (
-            resume[k]
-            for k in (
-                "parts",
-                "sources",
-                "issues",
-                "notes",
-                "refs",
-                "scans",
-                "joins",
-                "removed",
-            )
-        )
-    stats.update(
-        start=len(parts),
-        prep=round(time.monotonic() - started, 2),
-        ocr=scans,
-        issues=len(issues),
-        hits=0,
-        ocr_time=0,
-    )
-    for n in range(len(parts), len(indices)):
+
+    def read(n):
         i = indices[n]
-        page_start = time.monotonic()
-        old_scans = scans
+        scans = joins = removed = 0
+        sources = []
+        before = fragments.hits
+        started = time.monotonic()
         if safe:
             stats["step"] = f"Резервное чтение · стр. {i + 1}"
             tick(n, len(indices))
@@ -478,6 +440,83 @@ def process(
                 else:
                     removed += sum(x.strip("*# ") in drop for x in old.splitlines())
                 joins += count
+
+        if alternate is None and (n + 1) % 20 == 0:
+            pdf.TOOLS.store_shrink(80)
+        return (
+            i,
+            body,
+            flags,
+            scans,
+            joins,
+            removed,
+            sources,
+            fragments.hits - before,
+            time.monotonic() - started,
+        )
+
+    return read
+
+
+def process(
+    doc,
+    indices,
+    opt,
+    tick,
+    resume=None,
+    save=None,
+    metrics=None,
+    *,
+    safe=False,
+    alternate=None,
+    results=None,
+):
+    started = time.monotonic()
+    stats = metrics if metrics is not None else {}
+    mode = opt["mode"]
+    scans = joins = removed = 0
+    if results is None:
+        read = prepare_reader(doc, indices, opt, tick, stats, safe, alternate)
+    notes = []
+    refs = []
+    parts = []
+    sources = []
+    issues = []
+    if resume and [p[0] for p in resume["parts"]] == indices[: len(resume["parts"])]:
+        parts, sources, issues, notes, refs, scans, joins, removed = (
+            resume[k]
+            for k in (
+                "parts",
+                "sources",
+                "issues",
+                "notes",
+                "refs",
+                "scans",
+                "joins",
+                "removed",
+            )
+        )
+    stats.update(
+        start=len(parts),
+        prep=round(time.monotonic() - started, 2),
+        ocr=scans,
+        issues=len(issues),
+        hits=0,
+        ocr_time=0,
+    )
+    if results is None:
+        results = map(read, range(len(parts), len(indices)))
+    else:
+        stats["step"] = "Два процесса"
+        tick(len(parts), len(indices))
+    for n, row in enumerate(results, start=len(parts)):
+        i, body, flags, num, joined, dropped, src, hits, elapsed = row
+        if indices[n] != i:
+            raise InputError("Нарушена последовательность страниц.")
+        scans += num
+        joins += joined
+        removed += dropped
+        sources.extend(src)
         if mode == "ai" and ARABIC.search(body) and reading.noise(body) > 0:
             flags.append("арабский фрагмент требует проверки")
         flags += problems(body)
@@ -490,9 +529,9 @@ def process(
                     continue
                 refs.append(f"{i + 1} · {result}")
         parts.append((i, body))
-        if scans > old_scans:
-            stats["ocr_time"] += time.monotonic() - page_start
-        stats.update(ocr=scans, issues=len(issues), hits=fragments.hits)
+        if num:
+            stats["ocr_time"] += elapsed
+        stats.update(ocr=scans, issues=len(issues), hits=stats["hits"] + hits)
         if save and ((n + 1) % 10 == 0 or n + 1 == len(indices) or (safe and n < 10)):
             save(
                 dict(
@@ -507,8 +546,8 @@ def process(
                 )
             )
         tick(n + 1, len(indices))
-        if alternate is None and (n + 1) % 20 == 0:
-            pdf.TOOLS.store_shrink(80)
+    if len(parts) != len(indices):
+        raise InputError("Неполный результат обработки PDF.")
     stats = f"Страниц — {len(parts)} · OCR — {scans} · слов — {sum(len(s.split()) for _, s in parts)} · проверить — {len(issues)}."
     report = [
         stats,

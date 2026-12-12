@@ -52,10 +52,40 @@ def best_arabic(page, clip, recognize):
     return max(candidates, default=(0, ""), key=lambda pair: pair[0])[1]
 
 
+def logical_arabic(trace, box):
+    # Naskh PDFs can store letters in logical order while layout text reverses
+    # digits and separates vowel marks. Require corroborating glyph positions.
+    chars = []
+    xs = []
+    for run in trace:
+        for code, gid, (x, y), bounds in run["chars"]:
+            if not (box.x0 - 1 <= x <= box.x1 + 1 and box.y0 <= y <= box.y1):
+                continue
+            c = chr(code)
+            if c.isalpha():
+                if not run["font"].startswith("NotoNaskhArabic") or not "ﹰ" <= c <= "ﻼ":
+                    return None
+                xs.append(x)
+            if (
+                c.isdecimal()
+                and chars
+                and chars[-1][0].isdecimal()
+                and x < chars[-1][1]
+            ):
+                return None
+            chars.append((c, x))
+    if len(xs) < 3 or any(right > left + 1 for left, right in zip(xs, xs[1:])):
+        return None
+    return "".join(
+        unicodedata.normalize("NFKC", c) if "ﹰ" <= c <= "ﻼ" else c for c, _ in chars
+    )
+
+
 def reconstruct(page, recognize, warnings, force=False):
     lines = []
     flags = pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES
     known = False
+    trace = None
     for b in page.get_text("dict", flags=flags)["blocks"]:
         for line in b.get("lines", []):
             spans = line["spans"]
@@ -77,6 +107,23 @@ def reconstruct(page, recognize, warnings, force=False):
                 known = True
             arabic = len(re.findall(r"[\u0600-\u06ff\ufe70-\ufefc]", s))
             broken = len(re.findall(r"[\ufffd-\uffff\ue000-\uf8ff]", s))
+            if (
+                arabic
+                and re.search(r"[٠-٩۰-۹]{2,}", s)
+                and re.search(r"[ً-ْ]", s)
+                and not re.search(r"[()\[\]]", s)
+                and any(run["font"].startswith("NotoNaskhArabic") for run in spans)
+                and re.search("[\ufe70-\ufefc]", s)
+            ):
+                if trace is None:
+                    trace = page.get_texttrace()
+                restored = logical_arabic(trace, box)
+                if restored:
+                    if "�" in restored or "\x00" in restored:
+                        warnings.append("неизвестный знак арабского шрифта · сверить")
+                        restored = re.sub("[�\x00]+", "[…]", restored)
+                    lines.append((y, "logical", box, space(restored), size))
+                    continue
             special = (
                 font.startswith(("SchNew", "Scheherazade"))
                 and size >= 14
@@ -139,14 +186,16 @@ def reconstruct(page, recognize, warnings, force=False):
                 and (force or re.search("[�\ue000-\uf8ff]", s))
             ):
                 lines[index] = (y, "image", box, s, size)
-    if not lines or not (known or any(x[1] in ("image", "raster") for x in lines)):
+    if not lines or not (
+        known or any(x[1] in ("image", "raster", "logical") for x in lines)
+    ):
         return None
     groups = []
     for y, k, box, s, size in sorted(lines, key=lambda l: (round(l[0]), l[2].x0)):
         if (
             groups
             and groups[-1][0] == k
-            and k != "raster"
+            and k not in ("raster", "logical")
             and not (
                 k == "text"
                 and known

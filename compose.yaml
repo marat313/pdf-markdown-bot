@@ -1,0 +1,38 @@
+name: pdfscan
+services:
+  telegram:
+    build:
+      context: .
+      dockerfile: Dockerfile.telegram
+    restart: unless-stopped
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:?Set Telegram API ID}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:?Set Telegram API hash}
+    volumes:
+      - telegram-data:/var/lib/telegram-bot-api
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: none
+  pdfscan:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      telegram:
+        condition: service_healthy
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN}
+      OWNER_ID: ${OWNER_ID:?Set numeric owner ID}
+      PDFSCAN_LOCAL: "1"
+      PDFSCAN_WORKERS: "2"
+    volumes:
+      - telegram-data:/var/lib/telegram-bot-api:ro
+      - checkpoints:/state
+    init: true
+    stop_grace_period: 30s
+volumes:
+  telegram-data:
+  checkpoints:

@@ -27,7 +27,16 @@ def run(folder, path, backend="read"):
     previous = json.loads(checkpoint.read_text()) if checkpoint.exists() else None
 
     def tick(n, total):
-        write_json(folder / "progress", [n, total, metrics])
+        if (
+            n == 0
+            or n == total
+            or time.monotonic() - tick.last >= 0.25
+            or backend != "read"
+        ):
+            write_json(folder / "progress", [n, total, metrics])
+            tick.last = time.monotonic()
+
+    tick.last = 0
 
     def save(state):
         write_json(checkpoint, state)
@@ -45,9 +54,14 @@ def run(folder, path, backend="read"):
         if not idx or len(idx) > 1500:
             raise InputError("Выбери от 1 до 1500 страниц в меню «Страницы».")
         tick(len(previous["parts"]) if previous else 0, len(idx))
-        result = engine.process(
-            doc, idx, options, tick, previous, save, metrics, safe=backend == "safe"
-        )
+        if backend == "read" and os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) >= 8:
+            import pipeline
+
+            result = pipeline.process(path, idx, options, tick, previous, save, metrics)
+        else:
+            result = engine.process(
+                doc, idx, options, tick, previous, save, metrics, safe=backend == "safe"
+            )
         write_json(folder / "result", result)
 
 
@@ -107,6 +121,11 @@ def convert(path, data, options, tick, check, stage):
         if path is None:
             path = folder / "input.pdf"
             path.write_bytes(data)
+        elif os.getenv("PDFSCAN_LOCAL") == "1":
+            # Never include the API server's token-bearing directory in process arguments.
+            alias = folder / "input.pdf"
+            alias.symlink_to(path)
+            path = alias
         write_json(folder / "options", options)
         if getattr(tick, "resume", None):
             (folder / "checkpoint").write_bytes(tick.resume)

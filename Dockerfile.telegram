@@ -1,0 +1,14 @@
+FROM debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build clang g++ gperf libssl-dev zlib1g-dev
+WORKDIR /src
+ARG REV=5df614c91dab8662cfbb24a501ec89949fdcfebb
+RUN git init && git remote add origin https://github.com/tdlib/telegram-bot-api.git && git fetch --depth 1 origin "$REV" && git checkout --detach FETCH_HEAD && git submodule update --init --recursive --depth 1
+RUN CC=clang CXX=clang++ cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/telegram && cmake --build /build --target install --parallel 2 && strip /opt/telegram/bin/telegram-bot-api
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 libstdc++6 zlib1g && rm -rf /var/lib/apt/lists/* && install -d -m 700 -o 10001 -g 10001 /var/lib/telegram-bot-api
+COPY --from=build /opt/telegram/bin/telegram-bot-api /usr/local/bin/
+USER 10001:10001
+WORKDIR /var/lib/telegram-bot-api
+RUN telegram-bot-api --version
+ENTRYPOINT ["telegram-bot-api","--local","--dir=/var/lib/telegram-bot-api","--http-ip-address=0.0.0.0","--http-port=8081"]
