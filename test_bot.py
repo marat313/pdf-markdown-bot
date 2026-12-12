@@ -167,6 +167,33 @@ class Tests(unittest.TestCase):
             == 2
         )
 
+    def test_original(self):
+        self.assertEqual(bot.DEFAULT["mode"], "original")
+        self.assertEqual(
+            bot.parse(dict(bot.DEFAULT, mode="max"), "/original /md")["mode"],
+            "original",
+        )
+        f = checkrefs.number_references
+        pairs = [
+            ("(Каҳф, 13–14)", " [18:13–14]"),
+            ("(Моида сураси, 51-оят)", " [5:51]"),
+            ("Анфол сурасининг 7-оятида", " [8:7]"),
+            ("(Ғофир сураси, 28-оят)", " [40:28]"),
+            ("(Бақара, 287)", ""),
+            ("(Каҳф, 14–13)", ""),
+            ("(18:19)", ""),
+            ("(Саҳиҳ ал-Бухорий 7149-ҳадис)", ""),
+            ("(Нур, 2, 4)", ""),
+            ("(Каҳф, 13–14) [18:13–14]", ""),
+        ]
+        for label, suffix in pairs:
+            self.assertEqual(f(label), label + suffix)
+            self.assertEqual(f(f(label)), f(label))
+        quote = "وَمَن يَتَوَلَّهُمْ مِنكُمْ فَهُوَ مِنْهُمْ"
+        self.assertEqual(f(quote), quote)
+        with patch.object(checkrefs, "database", side_effect=OSError):
+            self.assertEqual(f(quote + " (Моида, 51)"), quote + " (Моида, 51) [5:51]")
+
     def test_visual_runs(self):
         import glyphs
 
