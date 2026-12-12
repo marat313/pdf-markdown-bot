@@ -68,23 +68,32 @@ class Progress:
         except (requests.RequestException, ValueError, KeyError):
             return False  # A missed update must never cancel conversion.
 
-    def page(self, done, total):
+    def page(self, done, total, info=None):
         now = time.monotonic()
         self.total = total
-        if not done:
+        info = info or {}
+        if not done or done == info.get("start") and not hasattr(self, "base"):
             self.processing = now
-        if done and now - self.last < 5:
+            self.base = done
+        if self.total and now - self.last < 5 and getattr(self, "notified", False):
             return
+        self.notified = True
         self.last = now
         percent = done * 100 // total
         blocks = percent // 10
         eta = "Оцениваю время…"
-        if done >= 2:
-            remaining = (now - self.processing) * (total - done) / done
+        delta = done - info.get("start", 0)
+        if delta >= 2:
+            remaining = (now - self.processing) * (total - done) / delta
             eta = "Осталось примерно " + duration(remaining)
+        extra = ""
+        if info:
+            extra = f"\n{info.get('step', 'Анализ')} · OCR {info.get('ocr', 0)} · проверить {info.get('issues', 0)} · кэш {info.get('hits', 0)}\nПрошло {duration(now - self.started)}"
+            if info.get("start"):
+                extra += f" · восстановлено {info['start']}"
         self.edit(
             f"📖 Обрабатываю PDF\n{'🟩' * blocks}{'⬜' * (10 - blocks)} {percent}%"
-            f"\n📄 Обработано {done} из {total} страниц\n⏱ {eta}"
+            f"\n📄 Обработано {done} из {total} страниц{extra}\n⏱ {eta}"
         )
 
 
@@ -147,7 +156,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 2.7 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
+    "PdfScan 3.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. Напрямую до 19 МБ. Для PDF до 100 МБ и 1500 страниц нажми «📚 Большая книга» или /large. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -289,7 +298,7 @@ def dispatch(m):
                 [{"text": "Выбрать PDF до 100 МБ", "url": base + "/upload#" + token}]
             ]
         }
-        info = f"📚 PDF до 100 МБ · до 1500 страниц за раз.\n{state['mode']} · {state['fmt'].upper()} · {state['lang']} · страницы {state['spec'] or 'все'}\nСсылка на 30 минут. Не пересылай её. Новая ссылка отменяет предыдущую. После загрузки результат придёт сюда."
+        info = f"📚 PDF до 100 МБ · до 1500 страниц за раз.\n{state['mode']} · {state['fmt'].upper()} · {state['lang']} · страницы {state['spec'] or 'все'}\nСсылка на 30 минут. Не пересылай её. Новая ссылка отменяет предыдущую. Оставь страницу открытой для сохранения прогресса. После перезапуска выбери тот же PDF через /large в том же браузере с прежними настройками."
         state.update(op="book", spec="")
         waiting = False
         return api(
@@ -299,7 +308,7 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 2.7 · {build} · Tanzil "
+            f"PdfScan 3.0 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -436,18 +445,41 @@ def convert_job(d, o, job):
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
-    status = reply("📖 PdfScan 2.7 · " + job["status"])
+    status = reply("📖 PdfScan 3.0 · " + job["status"])
     progress = Progress(OWNER, status["message_id"])
 
+    live = d.live if large else {}
+    times = {}
+    if large:
+        times["Загрузка"] = live.get("elapsed", 0)
+
     def stage(message):
-        job["status"] = message
+        job["status"] = live["status"] = message
         progress.edit(message)
 
-    def tick(n, total):
+    def tick(n, total, info=None):
         check()
-        job["status"] = f"{n} из {total} · {n * 100 // total}%"
+        info = info or {}
+        detail = f"{n} из {total} · {n * 100 // total}%"
+        if info:
+            detail += f" · {info.get('step', 'Анализ')} · OCR {info.get('ocr', 0)} · проверить {info.get('issues', 0)}"
+            times["Анализ"] = info["prep"]
+            times["Страницы с OCR"] = info["ocr_time"]
+        job["status"] = live["status"] = detail
         if n < total:
-            progress.page(n, total)
+            progress.page(n, total, info)
+
+    if large and len(live.get("identity", "")) == 64:
+        tick.resume = live.pop("resume", None)
+
+        def backup(data):
+            if len(data) > 32 * 1024**2:
+                return
+            blob = uploads.seal(data, live["identity"], o)
+            if len(blob) <= uploads.CHUNK:
+                live["backup"] = (len(json.loads(data)["parts"]), blob)
+
+        tick.backup = backup
 
     def process():
         global last
@@ -496,9 +528,11 @@ def convert_job(d, o, job):
             if op == "book":
                 if not large:
                     stage("PDF получен. Открываю книгу…")
+                started = time.monotonic()
                 parts, note, report, _, issues = isolated.convert(
                     d.path if large else None, data, o, tick, check, stage
                 )
+                times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
                 text = engine.assemble(parts)
                 if progress.total and time.monotonic() - progress.started > 5:
@@ -562,6 +596,7 @@ def convert_job(d, o, job):
             if op == "notes":
                 text = engine.footnotes(text)
                 note += " Только вероятные сноски."
+            start_format = time.monotonic()
             if o["mode"] == "ai" and fmt == "md" and op in ("book", "preview"):
                 text, summary = study.prepare(text)
                 note += " " + summary
@@ -571,7 +606,11 @@ def convert_job(d, o, job):
                 raise InputError(
                     "Не удалось извлечь текст. Попробуй /ocr с языком книги."
                 )
-            send(name + "." + fmt, formats.export(text, fmt), note)
+            output = formats.export(text, fmt)
+            times["Сборка и сверка"] = time.monotonic() - start_format
+            started = time.monotonic()
+            send(name + "." + fmt, output, note)
+            times["Отправка"] = time.monotonic() - started
         else:
             send(
                 name + "-report.txt",
@@ -584,10 +623,18 @@ def convert_job(d, o, job):
     try:
         process()
         counts["done"] += 1
+        live.update(status="Готово · результат в Telegram", end="ok")
+        live.pop("backup", None)
+        details = "\n".join(f"{key} — {value:.1f} с" for key, value in times.items())
+        print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
         progress.edit(
-            "✅ Готово · 100% · " + duration(time.monotonic() - progress.started)
+            "✅ Готово · 100% · "
+            + duration(time.monotonic() - progress.started + times.get("Загрузка", 0))
+            + "\n"
+            + details
         )
     except Cancelled:
+        live.update(status="Остановлено", end="cancel")
         progress.edit("Остановлено. " + job["status"])
     except Exception as exc:
         counts["failed"] += 1
@@ -599,6 +646,7 @@ def convert_job(d, o, job):
             and re.match("[А-Я]", str(exc))
             else "Не удалось обработать файл. Проверь формат или пришли меньшую часть."
         )
+        live.update(status=msg, end="error")
         if not progress.edit("⚠️ " + msg):
             reply(msg)
 
@@ -613,6 +661,8 @@ def worker():
             convert_job(d, o, active)
         except Exception as exc:
             print("Worker", type(exc).__name__)
+            if isinstance(d, uploads.Book):
+                d.live.update(status="Ошибка обработки. Запроси /large.", end="error")
         finally:
             uploads.slot.release(d)
             active = None

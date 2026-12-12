@@ -1,6 +1,6 @@
 """One bounded raster at a time. Never apply thresholding to the PDF itself."""
 
-import re, subprocess, statistics
+import re, subprocess, statistics, hashlib
 from collections import defaultdict
 from PIL import Image, ImageOps
 import pymupdf as pdf
@@ -191,8 +191,28 @@ def raster(page, scale):
     return Image.frombytes("L", (pix.width, pix.height), pix.samples)
 
 
-def ocr(page, lang="auto", deep=False, search=False):
+def ocr(page, lang="auto", deep=False, search=False, cache=None):
     im = raster(page, 4.17 if deep else 3)
+    if not search and im.getextrema() == (255, 255):
+        return "", 0
+    if cache is None or search:
+        return read_page(im, lang, deep, search)
+    digest = hashlib.sha256()
+    for y in range(0, im.height, 128):
+        digest.update(im.crop((0, y, im.width, min(im.height, y + 128))).tobytes())
+    key = (im.size, lang, deep, digest.digest())
+    if key in cache.results:
+        cache.hits += 1
+        return cache.results[key]
+    result = read_page(im, lang, deep, search)
+    if result[0] and len(result[0]) < 12000:
+        if len(cache.results) >= 512:
+            cache.results.pop(next(iter(cache.results)))
+        cache.results[key] = result
+    return result
+
+
+def read_page(im, lang, deep, search):
     if deep or search:
         try:
             osd = run(im, ["-l", "osd", "--psm", "0"], 15).decode()

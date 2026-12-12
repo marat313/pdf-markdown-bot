@@ -1,4 +1,4 @@
-import os, re, subprocess
+import os, re, subprocess, hashlib, time
 import reading
 import pymupdf as pdf
 import pymupdf4llm as md
@@ -65,7 +65,9 @@ def suspect(text):
     )
 
 
-def arabic_blocks(page, force):
+def arabic_blocks(page, force, recognize=None):
+    if recognize is None:
+        recognize = FragmentCache()
     # Keep neighbouring translation lines digital, even in a shared PDF block.
     groups = []
     flags = pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES
@@ -122,12 +124,43 @@ def arabic_blocks(page, force):
     return "\n".join(output).strip(), used
 
 
-def recognize(page, clip=None, lang=None, psm="6"):
-    area = clip or page.rect
-    scale = min(4 if clip else 3, 3800 / max(area.width, area.height, 1))
-    pix = page.get_pixmap(
-        matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
-    )
+class FragmentCache:
+    def __init__(self):
+        self.current = None
+        self.results = {}
+        self.hits = 0
+
+    def __call__(self, page, clip=None, lang=None, psm="6"):
+        area = clip or page.rect
+        key = (page.number, tuple(area), bool(clip))
+        if self.current != key:
+            scale = min(4 if clip else 3, 3800 / max(area.width, area.height, 1))
+            pix = page.get_pixmap(
+                matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
+            )
+            self.png = pix.tobytes("png")
+            self.digest = hashlib.sha256(self.png).digest()
+            self.current = key
+        query = self.digest, lang, psm, bool(clip)
+        if query in self.results:
+            self.hits += 1
+            return self.results[query]
+        value = recognize(page, clip, lang, psm, self.png)
+        if len(self.results) >= 512:
+            self.results.pop(next(iter(self.results)))
+        if len(value) < 12000:
+            self.results[query] = value
+        return value
+
+
+def recognize(page, clip=None, lang=None, psm="6", png=None):
+    if png is None:
+        area = clip or page.rect
+        scale = min(4 if clip else 3, 3800 / max(area.width, area.height, 1))
+        pix = page.get_pixmap(
+            matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
+        )
+        png = pix.tobytes("png")
     result = subprocess.run(
         [
             "tesseract",
@@ -137,7 +170,7 @@ def recognize(page, clip=None, lang=None, psm="6"):
             lang or os.getenv("OCR_LANG", "rus+eng+ara"),
         ]
         + (["--psm", psm] if clip else []),
-        input=pix.tobytes("png"),
+        input=png,
         capture_output=True,
         check=True,
         timeout=90,
@@ -245,7 +278,13 @@ def problems(body):
     return flags
 
 
-def process(doc, indices, opt, tick):
+def process(doc, indices, opt, tick, resume=None, save=None, metrics=None):
+    started = time.monotonic()
+    stats = metrics if metrics is not None else {}
+    fragments = FragmentCache()
+    samples = {}
+    edge_cache = {}
+
     mode = opt["mode"]
     deep = mode in ("max", "islam")
     lang = opt["lang"]
@@ -257,7 +296,8 @@ def process(doc, indices, opt, tick):
     repeated = Counter()
     if mode != "fast":
         for i in indices[:40]:
-            repeated.update(set(edges(doc[i])))
+            edge_cache[i] = set(edges(doc[i]))
+            repeated.update(edge_cache[i])
     margins = {
         k for k, v in repeated.items() if v >= max(3, min(40, len(indices)) * 0.45)
     }
@@ -266,19 +306,46 @@ def process(doc, indices, opt, tick):
     except Exception:
         headers = False
     scans = joins = removed = 0
-    digital_book = (
-        len(indices) > 8
-        and sum(bool(doc[x].get_text().strip()) for x in indices[:8]) >= 5
+    samples = {i: doc[i].get_text().strip() for i in indices[:8]}
+    digital_book = len(indices) > 8 and sum(map(bool, samples.values())) >= 5
+    hints = Counter(vision.language(t) for t in samples.values() if len(t) > 60)
+    hint = next((lang for lang, n in hints.most_common(1) if n >= 4), None)
+    if resume and [p[0] for p in resume["parts"]] == indices[: len(resume["parts"])]:
+        parts, sources, issues, notes, refs, scans, joins, removed = (
+            resume[k]
+            for k in (
+                "parts",
+                "sources",
+                "issues",
+                "notes",
+                "refs",
+                "scans",
+                "joins",
+                "removed",
+            )
+        )
+    stats.update(
+        start=len(parts),
+        prep=round(time.monotonic() - started, 2),
+        ocr=scans,
+        issues=len(issues),
+        hits=0,
+        ocr_time=0,
     )
-    for n, i in enumerate(indices):
-        tick(n, len(indices))
+    for n in range(len(parts), len(indices)):
+        i = indices[n]
         page = doc[i]
-        raw = page.get_text().strip()
+        fragments.current = None
+        raw = samples[i] if i in samples else page.get_text().strip()
+        stats["step"] = "OCR" if mode == "ocr" or not raw else "Текст и вёрстка"
+        tick(n, len(indices))
+        page_start = time.monotonic()
+        old_scans = scans
         body = raw
         flags = []
         layout = None
         if raw and mode != "ocr":
-            layout = reading.reconstruct(page, recognize, flags, mode == "ara")
+            layout = reading.reconstruct(page, fragments, flags, mode == "ara")
         if layout:
             body = clean_text(layout)
             if flags:
@@ -315,7 +382,7 @@ def process(doc, indices, opt, tick):
             if mode == "ara" or suspect(raw) or suspect(body):
                 try:
                     rebuilt, used = arabic_blocks(
-                        page, mode == "ara" or not suspect(raw)
+                        page, mode == "ara" or not suspect(raw), fragments
                     )
                     if used:
                         body = rebuilt
@@ -337,8 +404,15 @@ def process(doc, indices, opt, tick):
                     local = "ara"
                 if lang == "auto" and len(raw) > 60 and mode != "ara":
                     local = vision.language(raw)
+                if local == "auto" and hint and hint not in ("eng", "rus", "ara"):
+                    local = hint + "+rus+eng+ara"
+                stats["step"] = "OCR · " + local
+                tick(n, len(indices))
                 alt, confidence = vision.ocr(
-                    page, local, deep or (mode == "ai" and lang == "ara")
+                    page,
+                    local,
+                    deep or (mode == "ai" and lang == "ara"),
+                    cache=fragments,
                 )
                 if (
                     digital_book
@@ -347,6 +421,17 @@ def process(doc, indices, opt, tick):
                     and confidence < (80 if i == 0 or i >= len(doc) - 4 else 65)
                 ):
                     flags.append("пропущено изображение с низкой оценкой OCR")
+                elif (
+                    alt
+                    and raw
+                    and mode != "ocr"
+                    and not BAD.search(raw)
+                    and (
+                        confidence < 60
+                        or (ARABIC.search(raw) and not ARABIC.search(alt))
+                    )
+                ):
+                    flags.append("сохранён исходный текст · сверить OCR")
                 elif alt:
                     body = alt
                     scans += 1
@@ -361,8 +446,9 @@ def process(doc, indices, opt, tick):
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 flags.append("ошибка OCR")
         if mode != "fast" and not layout:
-            drop = set(edges(page)) & margins
-            drop.update(x for x in edges(page) if x == str(i + 1))
+            edge = edge_cache[i] if i in edge_cache else set(edges(page))
+            drop = edge & margins
+            drop.update(x for x in edge if x == str(i + 1))
             if ARABIC.search(body):
                 drop = {x for x in drop if not re.search(r"\d|[۝﴿﴾]", x)}
             old = body
@@ -384,6 +470,22 @@ def process(doc, indices, opt, tick):
                     continue
                 refs.append(f"{i + 1} · {result}")
         parts.append((i, body))
+        if scans > old_scans:
+            stats["ocr_time"] += time.monotonic() - page_start
+        stats.update(ocr=scans, issues=len(issues), hits=fragments.hits)
+        if save and ((n + 1) % 10 == 0 or n + 1 == len(indices)):
+            save(
+                dict(
+                    parts=parts,
+                    sources=sources,
+                    issues=issues,
+                    notes=notes,
+                    refs=refs,
+                    scans=scans,
+                    joins=joins,
+                    removed=removed,
+                )
+            )
         tick(n + 1, len(indices))
         if (n + 1) % 20 == 0:
             pdf.TOOLS.store_shrink(80)

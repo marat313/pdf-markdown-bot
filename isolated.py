@@ -22,8 +22,15 @@ def write_json(path, value):
 def run(folder, path):
     options = json.loads((folder / "options").read_text())
 
+    metrics = {}
+    checkpoint = folder / "checkpoint"
+    previous = json.loads(checkpoint.read_text()) if checkpoint.exists() else None
+
     def tick(n, total):
-        write_json(folder / "progress", [n, total])
+        write_json(folder / "progress", [n, total, metrics])
+
+    def save(state):
+        write_json(checkpoint, state)
 
     with engine.pdf.open(str(path), filetype="pdf") as doc:
         if doc.needs_pass or not len(doc):
@@ -31,14 +38,35 @@ def run(folder, path):
         idx = engine.pages(options["spec"], len(doc))
         if not idx or len(idx) > 1500:
             raise InputError("Выбери от 1 до 1500 страниц в меню «Страницы».")
-        tick(0, len(idx))
-        result = engine.process(doc, idx, options, tick)
+        tick(len(previous["parts"]) if previous else 0, len(idx))
+        result = engine.process(doc, idx, options, tick, previous, save, metrics)
         write_json(folder / "result", result)
 
 
 def monitor(args, folder, tick, check, stage):
     last = None
     changed = time.monotonic()
+    stamp = None
+    emitted = 0
+
+    def update():
+        nonlocal stamp, last, changed, emitted
+        progress = folder / "progress"
+        if progress.exists():
+            pair = json.loads(progress.read_text())
+            if last != pair or time.monotonic() - emitted > 30:
+                if last != pair:
+                    changed = time.monotonic()
+                last = pair
+                emitted = time.monotonic()
+                tick(*pair)
+        checkpoint = folder / "checkpoint"
+        if checkpoint.exists() and hasattr(tick, "backup"):
+            version = checkpoint.stat().st_mtime_ns
+            if version != stamp:
+                tick.backup(checkpoint.read_bytes())
+                stamp = version
+
     with subprocess.Popen(
         args,
         env={k: v for k, v in os.environ.items() if k not in ("BOT_TOKEN", "OWNER_ID")},
@@ -49,18 +77,11 @@ def monitor(args, folder, tick, check, stage):
         try:
             while proc.poll() is None:
                 check()
-                progress = folder / "progress"
-                if progress.exists():
-                    pair = json.loads(progress.read_text())
-                    if pair != last:
-                        tick(*pair)
-                        last = pair
-                        changed = time.monotonic()
+                update()
                 if time.monotonic() - changed > 600:
-                    raise InputError(
-                        "Этап занял больше 10 минут. Попробуй меньший диапазон страниц."
-                    )
+                    return 124
                 time.sleep(0.25)
+            update()
             print("PDF", stage, "exit", proc.returncode, "progress", last, flush=True)
             return proc.returncode
         finally:
@@ -79,6 +100,8 @@ def convert(path, data, options, tick, check, stage):
             path = folder / "input.pdf"
             path.write_bytes(data)
         write_json(folder / "options", options)
+        if getattr(tick, "resume", None):
+            (folder / "checkpoint").write_bytes(tick.resume)
         for attempt in range(2):
             check()
             code = monitor(
@@ -98,9 +121,11 @@ def convert(path, data, options, tick, check, stage):
                         " Использована пересобранная копия PDF. Сверь сложные фрагменты."
                     )
                 return result
-            if attempt or code not in (-11, -6, 139, 134, 1):
+            if attempt or code not in (-11, -6, 139, 134, 1, 124):
                 break
-            stage("Повторная попытка · пересобираю копию PDF…")
+            saved = folder / "checkpoint"
+            done = len(json.loads(saved.read_text())["parts"]) if saved.exists() else 0
+            stage(f"Пересобираю копию PDF. Сохранено страниц — {done}.")
             for name in ("progress", "error", "result"):
                 (folder / name).unlink(missing_ok=True)
             rebuilt = folder / "rebuilt.pdf"
