@@ -3,7 +3,7 @@ from pathlib import Path
 import requests
 import pymupdf as pdf
 import formats, vision, engine
-import reading
+import io, zipfile
 from engine import InputError, LIMIT, TOKEN, OWNER
 
 
@@ -144,7 +144,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 2.1 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию верну Markdown.\n"
+    "PdfScan 2.2 · отправь PDF, фото, MD, TXT, EPUB или DOCX. До 19 МБ, PDF до 500 страниц. По умолчанию верну Markdown.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -278,7 +278,7 @@ def dispatch(m):
         build = os.getenv("RENDER_GIT_COMMIT", "")[:8]
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
-            f"PdfScan 2.1 · {build} · Tanzil "
+            f"PdfScan 2.2 · {build} · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
         )
@@ -400,7 +400,7 @@ def dispatch(m):
 
 def convert_job(d, o, job):
     global last
-    status = reply("📖 PdfScan 2.1 · загружаю файл…")
+    status = reply("📖 PdfScan 2.2 · загружаю файл…")
     progress = Progress(OWNER, status["message_id"])
 
     def tick(n, total):
@@ -434,7 +434,6 @@ def convert_job(d, o, job):
         ext = Path(d.get("file_name") or "book.pdf").suffix.lower()[1:]
         op = o["op"]
         fmt = o["fmt"]
-        assets = {}
         if ext in ("jpg", "jpeg", "png", "webp", "tiff", "bmp"):
             data = formats.photo(data)
             ext = "pdf"
@@ -455,7 +454,6 @@ def convert_job(d, o, job):
                     engine.checkrefs.check(text)
                 )
             issues = []
-            sources = []
         elif b"%PDF-" in data[:1024]:
             with pdf.open(stream=data, filetype="pdf") as doc:
                 if doc.needs_pass or not len(doc):
@@ -480,48 +478,19 @@ def convert_job(d, o, job):
                             "Сжатие без потери качества не уменьшило размер.",
                         )
                     return send(name + "-" + op + "." + suffix, buf)
-                saved = 0
-
-                def checkpoint(parts):
-                    nonlocal saved
-                    segment = parts[saved:]
-                    send(
-                        f"{name}-{segment[0][0] + 1}-{segment[-1][0] + 1}.md",
-                        engine.markdown_bytes(
-                            reading.embed(
-                                engine.assemble(segment),
-                                {
-                                    k: v
-                                    for k, v in assets.items()
-                                    if int(k[1:].split("-")[0])
-                                    in {num + 1 for num, _ in segment}
-                                },
-                            )
-                        ),
-                        f"Сохранено по стр. {segment[-1][0] + 1}."
-                        + (
-                            f" Продолжить — прикрепи PDF с /from {idx[len(parts)] + 1}."
-                            if len(parts) < len(idx)
-                            else " Последняя часть."
-                        ),
-                    )
-                    saved = len(parts)
-
-                parts, note, report, sources, issues = engine.process(
-                    doc, idx, o, tick, checkpoint, assets
-                )
+                parts, note, report, _, issues = engine.process(doc, idx, o, tick)
                 counts["pages"] += len(idx)
                 if op == "batch":
-                    if saved < len(parts):
-                        checkpoint(parts)
-                    if sources:
-                        send(
-                            name + "-original.pdf",
-                            formats.selected(doc, sources),
-                            "Страницы для сверки",
-                        )
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                        for offset in range(0, len(parts), o["size"]):
+                            segment = parts[offset : offset + o["size"]]
+                            z.writestr(
+                                f"{segment[0][0] + 1}-{segment[-1][0] + 1}.md",
+                                engine.markdown_bytes(engine.assemble(segment)),
+                            )
                     last = (d, o, issues)
-                    return send(name + "-report.txt", report.encode("utf-8-sig"))
+                    return send(name + ".zip", buf.getvalue(), note)
                 text = engine.assemble(parts)
                 if op == "preview":
                     name += "-preview"
@@ -535,17 +504,12 @@ def convert_job(d, o, job):
             if op == "notes":
                 text = engine.footnotes(text)
                 note += " Только вероятные сноски."
-            if assets and fmt == "md" and op != "notes":
-                text = reading.embed(text, assets)
-            if not (assets and fmt == "html"):
-                send(name + "." + fmt, formats.export(text, fmt), note)
-            if assets:
-                send(
-                    name + "-read.html",
-                    reading.reader([(i + 1, v) for i, v in parts], assets, name),
-                    "Для чтения · вставки из исходного PDF, без подмены текста.",
+            if not text.strip():
+                raise InputError(
+                    "Не удалось извлечь текст. Попробуй /ocr с языком книги."
                 )
-        if op == "report" or issues or o["mode"] in ("max", "islam", "ara"):
+            send(name + "." + fmt, formats.export(text, fmt), note)
+        else:
             send(
                 name + "-report.txt",
                 report.encode("utf-8-sig"),
@@ -553,18 +517,6 @@ def convert_job(d, o, job):
                 if issues
                 else "Проверка",
             )
-        if sources:
-            try:
-                with pdf.open(stream=data, filetype="pdf") as doc:
-                    send(
-                        name + "-original.pdf",
-                        formats.selected(doc, sources),
-                        "Сверяй арабский текст с оригиналом. Номера в отчёте относятся к исходной книге.",
-                    )
-            except Cancelled:
-                raise
-            except Exception:
-                reply("Для сверки открой исходный PDF, копия страниц недоступна.")
 
     try:
         process()

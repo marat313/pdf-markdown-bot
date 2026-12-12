@@ -46,7 +46,7 @@ class Tests(unittest.TestCase):
                 else:
                     assert len(zipfile.ZipFile(io.BytesIO(data)).namelist()) == 2
             parts, stats, report, src, bad = engine.process(
-                d, list(range(5)), bot.DEFAULT, noop, noop
+                d, list(range(5)), bot.DEFAULT, noop
             )
             text = engine.assemble(parts)
             assert "Chapter 4" in text and "running title" not in text, text[:300]
@@ -115,7 +115,7 @@ class Tests(unittest.TestCase):
             bot.pending.task_done()
             bot.convert_job(item, opt, {"status": "test"})
             assert (
-                len([c for c in api.call_args_list if c.args[0] == "sendDocument"]) == 2
+                len([c for c in api.call_args_list if c.args[0] == "sendDocument"]) == 1
             ), api.call_args_list[-1]
             bot.convert_job([d, d], opt, {"status": "test"})
             assert any(
@@ -129,16 +129,11 @@ class Tests(unittest.TestCase):
 
     def test_long_book(self):
         with pdf.open(stream=document(257), filetype="pdf") as doc:
-            saved = []
-            parts, *_ = engine.process(
-                doc,
-                list(range(257)),
-                dict(bot.DEFAULT, op="batch"),
-                noop,
-                lambda a: saved.append(len(a)),
+            parts, *_ = engine.process(doc, list(range(257)), bot.DEFAULT, noop)
+            text = engine.assemble(parts)
+            assert (
+                len(parts) == 257 and "<!-- page" not in text and "Chapter 256" in text
             )
-            assert saved == list(range(25, 257, 25))
-            assert engine.assemble(parts).count("<!-- page ") == 257
 
     def test_tables(self):
         with pdf.open() as doc:
@@ -172,6 +167,49 @@ class Tests(unittest.TestCase):
             == 2
         )
 
+    def test_visual_runs(self):
+        import glyphs
+
+        box = pdf.Rect(50, 10, 160, 50)
+
+        def run(codes, y):
+            return {
+                "font": "Scheherazade-Bold",
+                "size": 18,
+                "chars": [
+                    (ord(c), g, (x, y), (x, y, x + 4, y + 12))
+                    for x, (c, g) in enumerate(codes, 43)
+                ],
+            }
+
+        lines = [
+            run([("�", 1341), ("َ", 1075), ("�", 1330), (" ", 3), ("ا", 273)], 20),
+            run([("�", 732), ("و", 281)], 44),
+        ]
+        assert glyphs.decode(lines, box) == "ا لَا ون"
+        lines[0]["chars"][1] = (ord("X"), 1075, (44, 20), (44, 20, 48, 32))
+        assert glyphs.decode(lines, box) is None
+
+    def test_raster_quote(self):
+        with pdf.open() as doc:
+            p = doc.new_page()
+            p.insert_htmlbox(
+                (50, 110, 500, 200),
+                '<div dir="rtl" style="font-size:26px">اللغة العربية جميلة</div>',
+            )
+            data = p.get_pixmap(
+                matrix=pdf.Matrix(4, 4), clip=pdf.Rect(316, 100, 510, 155)
+            ).tobytes()
+            p = doc.new_page()
+            p.insert_text((50, 80), "Before")
+            p.insert_image((316, 100, 510, 155), stream=data)
+            p.insert_text((50, 190), "After")
+            parts, *_ = engine.process(doc, [1], bot.DEFAULT, noop)
+            text = engine.assemble(parts)
+            assert text.index("Before") < text.index("العربية") < text.index("After"), (
+                text
+            )
+
     def test_book_layout(self):
         import reading
 
@@ -183,11 +221,9 @@ class Tests(unittest.TestCase):
                 '<div dir="rtl" style="font-size:26px">اللغة العربية جميلة</div>',
             )
             p.insert_text((50, 240), "Digital text below quotation.")
-            assets = {}
-            text = reading.reconstruct(p, 9, assets, True)
-            assert len(assets) == 1
+            text = reading.reconstruct(p, engine.recognize, [], True)
             assert "before quotation" in text and "below quotation" in text
-            assert b"data:image/png;base64," in reading.reader([(9, text)], assets)
+            assert "العربية" in text and "data:image" not in text, text
             assert r"\n" not in engine.assemble([(8, text)])
             assert (
                 "2:171" in checkrefs.check("(Бақара, 171)")[0]

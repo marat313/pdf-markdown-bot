@@ -1,6 +1,7 @@
 """Conservative layout recovery for mixed-script, single-column books."""
 
-import re, base64, html
+import re, subprocess, unicodedata
+import glyphs
 import pymupdf as pdf
 
 
@@ -13,10 +14,12 @@ def space(s):
 def join(a, b):
     if a.endswith("\xad"):
         return a[:-1] + b
-    return a + ("" if a.endswith("-") else " ") + b
+    return (
+        a + ("" if a.endswith(("-", "(", "«")) or b.startswith((")", "»")) else " ") + b
+    )
 
 
-def reconstruct(page, number, assets, force=False):
+def reconstruct(page, recognize, warnings, force=False):
     lines = []
     flags = pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES
     known = False
@@ -44,7 +47,7 @@ def reconstruct(page, number, assets, force=False):
             special = (
                 font.startswith(("SchNew", "Scheherazade"))
                 and size >= 14
-                and (broken or force or re.search(r"[\u0370-\u05ff]", s))
+                and (font in glyphs.FONTS or broken or force)
             )
             image = (
                 special
@@ -58,7 +61,41 @@ def reconstruct(page, number, assets, force=False):
                 if font.startswith("BricCond") or (size >= 18 and not arabic)
                 else "text"
             )
+            if (
+                kind == "text"
+                and font.startswith("NotoSansArabic")
+                and re.search("[\ufe70-\ufefc]", s)
+            ):
+                # Small inline runs may be emitted separately after the entire page.
+                cells = [
+                    (u, g, x)
+                    for span in page.get_texttrace()
+                    if span["font"] == font
+                    for u, g, (x, cy), _ in span["chars"]
+                    if box.x0 - 2 <= x <= box.x1 + 2
+                    and box.y0 <= cy <= box.y1
+                    and g >= 0
+                ]
+                if cells and cells[0][2] < cells[-1][2]:
+                    s = unicodedata.normalize(
+                        "NFKC", "".join(chr(c[0]) for c in reversed(cells))
+                    )
             lines.append((y, kind, box, s, size))
+    # An image can be a quotation between selectable paragraphs.
+    if lines:
+        for info in page.get_image_info():
+            box = pdf.Rect(info["bbox"])
+            if (
+                box.width < 55
+                or box.height < 9
+                or box.get_area() > page.rect.get_area() * 0.65
+            ):
+                continue
+            if any(
+                (box & item[2]).get_area() > item[2].get_area() * 0.4 for item in lines
+            ):
+                continue
+            lines.append(((box.y0 + box.y1) / 2, "raster", box, "", 12))
     if known:
         for index, (y, k, box, s, size) in enumerate(lines):
             if (
@@ -68,13 +105,21 @@ def reconstruct(page, number, assets, force=False):
                 and size >= 14
             ):
                 lines[index] = (y, "image", box, s, size)
-    if not lines or not (known or any(x[1] == "image" for x in lines)):
+    if not lines or not (known or any(x[1] in ("image", "raster") for x in lines)):
         return None
     groups = []
-    for y, k, box, s, size in sorted(lines, key=lambda l: l[0]):
+    for y, k, box, s, size in sorted(lines, key=lambda l: (round(l[0]), l[2].x0)):
         if (
             groups
             and groups[-1][0] == k
+            and k != "raster"
+            and not (
+                k == "text"
+                and known
+                and box.x0 > groups[-1][1].x0 + 12
+                and re.search(r"[.!?»:…]$", groups[-1][3])
+                and s[:1].isupper()
+            )
             and y - groups[-1][2] <= size * (2.5 if k == "image" else 1.94)
         ):
             g = groups[-1]
@@ -84,89 +129,39 @@ def reconstruct(page, number, assets, force=False):
         else:
             groups.append([k, box, y, s])
     result = []
-    for j, (k, box, y, s) in enumerate(groups):
-        if k == "image":
-            label = f"p{number}-{j}"
-            clip = (box * page.rotation_matrix + (-6, -2, 6, 2)) & page.rect
-            scale = min(3, 2400 / max(clip.width, clip.height, 1))
-            if not clip.is_empty and sum(map(len, assets.values())) < 15500000:
-                pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), clip=clip)
-                assets[label] = pix.tobytes("png")
-                result.append(f"![Арабский фрагмент · {number}][{label}]")
+    trace = None
+    for k, box, y, s in groups:
+        if k in ("image", "raster"):
+            if k == "image":
+                if trace is None:
+                    trace = page.get_texttrace()
+                value = glyphs.decode(trace, box)
+                if value:
+                    result.append(space(value))
+                    continue
+            clip = (box * page.rotation_matrix + (-3, -2, 3, 2)) & page.rect
+            value = ""
+            if not clip.is_empty:
+                try:
+                    value = recognize(page, clip, "ara", "6")
+                    if not value and clip.height < clip.width * 0.5:
+                        value = recognize(page, clip, "ara", "13")
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    pass
+            letters = len(re.findall("[ء-ي]", value))
+            if (
+                letters >= 3
+                and letters >= 0.7 * len(re.sub(r"[\s\u064b-\u065f]", "", value))
+                and not re.search("[�a-zA-Zа-яА-Я]", value)
+            ):
+                result.append(space(value))
+                warnings.append("арабский OCR · сверить")
             else:
-                result.append(f"〔PDF · {number}〕")
+                warnings.append("фрагмент без уверенного распознавания")
+                if k == "image" and not re.search("[�\ue000-\uf8ff]", s):
+                    result.append(s)
         elif k == "head":
             result.append("## " + s)
         else:
             result.append(s)
     return "\n\n".join(result)
-
-
-def mime(value):
-    return "image/jpeg" if value.startswith(b"\\xff\\xd8") else "image/png"
-
-
-def embed(text, assets):
-    return (
-        text
-        + "\n\n"
-        + "\n".join(
-            "["
-            + key
-            + "]: data:"
-            + mime(value)
-            + ";base64,"
-            + base64.b64encode(value).decode()
-            for key, value in assets.items()
-        )
-        + "\n"
-    )
-
-
-def reader(parts, assets, title="PdfScan"):
-    toc = []
-    body = []
-    for number, s in parts:
-        body.append(
-            f'<section id="p{number}"><a class="folio" href="#toc">↑ &nbsp; {number}</a>'
-        )
-        for item in s.split("\n\n"):
-            item = item.strip()
-            if not item:
-                continue
-            match = re.fullmatch(r"!\[.*?\]\[(p\d+-\d+)\]", item)
-            if match and match[1] in assets:
-                data = base64.b64encode(assets[match[1]]).decode()
-                body.append(
-                    f'<figure><img alt="PDF {number}" src="data:{mime(assets[match[1]])};base64,{data}"></figure>'
-                )
-                continue
-            cleaned = html.escape(item.replace("**", ""))
-            if cleaned.startswith("#"):
-                name = cleaned.lstrip("# ")
-                toc.append(
-                    f'<li><a href="#h{len(toc)}">{name}</a> <small>{number}</small></li>'
-                )
-                body.append(f'<h2 id="h{len(toc) - 1}">{name}</h2>')
-            else:
-                body.append('<p dir="auto">' + cleaned.replace("\n", "<br>") + "</p>")
-        body.append("</section>")
-    return (
-        """<!doctype html><html lang="uz-Cyrl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>"""
-        + html.escape(title)
-        + """</title><style>
-body{background:#fcf9f1;color:#25221e;max-width:39em;margin:auto;padding:1.15em;font:19px/1.65 Georgia,serif;overflow-wrap:anywhere}
-h1,h2{line-height:1.24;color:#833515}h2{font-size:1.38em;margin:1.4em 0 .7em}
-figure{text-align:center;margin:1em 0}img{max-width:100%;height:auto;max-height:80vh}
-a,summary,small{color:#22655d}li{margin:.5em 0}summary{cursor:pointer;font:bold 1em system-ui}
-section{border-top:1px solid #ccc6b5;padding-top:.45em;margin-top:1.5em}
-.folio{font:.75em system-ui;float:right;margin-left:1em;text-decoration:none}
-@media(prefers-color-scheme:dark){body{background:#1b201f;color:#f5eee4}h1,h2{color:#f3be86}a,summary,small{color:#9edfd1}}
-</style><body><h1>"""
-        + html.escape(title)
-        + '</h1><details id="toc"><summary>Мундарижа</summary><ol>'
-        + "".join(toc)
-        + "</ol></details>"
-        + "".join(body)
-        + "</body></html>"
-    ).encode()

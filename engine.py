@@ -1,4 +1,4 @@
-import os, re, time, subprocess
+import os, re, subprocess
 import reading
 import pymupdf as pdf
 import pymupdf4llm as md
@@ -108,15 +108,10 @@ def arabic_blocks(page, force):
                 result = recognize(page, clip, "ara", "13")
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             result = ""
-        ref = f"стр. PDF {page.number + 1}"
         if len(re.findall(r"[ء-ي]", result)) >= 2 and not BAD.search(result):
-            output.append(
-                f"\n_Арабский текст · OCR, сверьте с оригиналом ({ref})._\n\n{result}\n"
-            )
-        else:
-            output.append(f"\n_Не удалось надёжно распознать фрагмент ({ref})._\n")
-            if mixed or not suspect(value):
-                output.append(value)
+            output.append("\n" + result + "\n")
+        elif mixed or not suspect(value):
+            output.append(value)
     return "\n".join(output).strip(), used
 
 
@@ -243,9 +238,7 @@ def problems(body):
     return flags
 
 
-def process(doc, indices, opt, tick, checkpoint, assets=None):
-    if assets is None:
-        assets = {}
+def process(doc, indices, opt, tick):
     mode = opt["mode"]
     deep = mode in ("max", "islam")
     lang = opt["lang"]
@@ -266,7 +259,10 @@ def process(doc, indices, opt, tick, checkpoint, assets=None):
     except Exception:
         headers = False
     scans = joins = removed = 0
-    started = time.monotonic()
+    digital_book = (
+        len(indices) > 8
+        and sum(bool(doc[x].get_text().strip()) for x in indices[:8]) >= 5
+    )
     for n, i in enumerate(indices):
         tick(n, len(indices))
         page = doc[i]
@@ -274,13 +270,13 @@ def process(doc, indices, opt, tick, checkpoint, assets=None):
         body = raw
         flags = []
         layout = None
-        if raw and mode not in ("ocr", "fast"):
-            layout = reading.reconstruct(page, i + 1, assets, mode == "ara")
+        if raw and mode != "ocr":
+            layout = reading.reconstruct(page, recognize, flags, mode == "ara")
         if layout:
-            body = layout
-            if "![Арабский фрагмент" in body or "〔PDF" in body:
+            body = clean_text(layout)
+            if flags:
                 sources.append(i)
-                flags.append("цитата по изображению оригинала")
+                scans += 1
         if raw and mode != "ocr" and not layout:
             try:
                 body = (
@@ -323,7 +319,14 @@ def process(doc, indices, opt, tick, checkpoint, assets=None):
                 if lang == "auto" and len(raw) > 60 and mode != "ara":
                     local = vision.language(raw)
                 alt, confidence = vision.ocr(page, local, deep)
-                if alt:
+                if (
+                    digital_book
+                    and not raw
+                    and mode != "ocr"
+                    and confidence < (80 if i == 0 or i >= len(doc) - 4 else 65)
+                ):
+                    flags.append("пропущено изображение с низкой оценкой OCR")
+                elif alt:
                     body = alt
                     scans += 1
                     if confidence < 75:
@@ -332,30 +335,10 @@ def process(doc, indices, opt, tick, checkpoint, assets=None):
                         if i not in sources:
                             sources.append(i)
                         flags.append("арабский OCR · сверить")
-                        body = (
-                            f"_OCR · сверьте с оригиналом, стр. PDF {i + 1}._\n\n"
-                            + body
-                        )
                 else:
                     flags.append("OCR без результата")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 flags.append("ошибка OCR")
-        if (
-            not raw
-            and mode == "islam"
-            and ("OCR" in " ".join(flags) or ARABIC.search(body))
-        ):
-            label = f"p{i + 1}-0"
-            if i not in sources:
-                sources.append(i)
-            if sum(map(len, assets.values())) < 14000000:
-                scale = min(2, 1700 / max(page.rect.height, page.rect.width, 1))
-                assets[label] = page.get_pixmap(
-                    matrix=pdf.Matrix(scale, scale)
-                ).tobytes("jpeg", jpg_quality=80)
-                body = f"![Страница {i + 1}][{label}]"
-            else:
-                body = f"〔PDF · {i + 1}〕"
         if mode != "fast" and not layout:
             drop = set(edges(page)) & margins
             drop.update(x for x in edges(page) if x == str(i + 1))
@@ -375,15 +358,8 @@ def process(doc, indices, opt, tick, checkpoint, assets=None):
                 if "недоступна" in result and refs:
                     continue
                 refs.append(f"{i + 1} · {result}")
-        parts.append((i, body or "_Текст не извлечён._"))
+        parts.append((i, body))
         tick(n + 1, len(indices))
-        if n + 1 < len(indices) and (
-            opt["op"] == "batch"
-            and (n + 1) % opt["size"] == 0
-            or time.monotonic() - started > 420
-        ):
-            checkpoint(parts)
-            started = time.monotonic()
         if (n + 1) % 20 == 0:
             pdf.TOOLS.store_shrink(80)
     stats = f"Страниц — {len(parts)} · OCR — {scans} · слов — {sum(len(s.split()) for _, s in parts)} · проверить — {len(issues)}."
@@ -405,26 +381,23 @@ def process(doc, indices, opt, tick, checkpoint, assets=None):
 
 def assemble(parts):
     previous = -2
-    toc = []
     blocks = []
     for i, body in parts:
-        for h in re.findall(r"(?m)^#{1,3} (.{2,240})$", body):
-            toc.append(f"- {h} · PDF {i + 1}")
+        body = body.strip()
+        if not body:
+            continue
         if (
             blocks
-            and len(blocks[-1]) > 60
-            and re.match(r"^[а-яёa-z]", body)
-            and re.search(r"[a-zа-яё]{3}$", blocks[-1])
             and i == previous + 1
+            and re.match(r"[а-яёқғўҳa-z]", body)
+            and not blocks[-1].split("\n")[-1].startswith("#")
+            and re.search(r"[a-zа-яёқғўҳ,;-]$", blocks[-1])
         ):
-            blocks[-1] += f" <!-- page {i + 1} --> " + body
+            blocks[-1] = reading.join(blocks[-1], body)
         else:
-            blocks.append(f"<!-- page {i + 1} -->\n\n{body}")
+            blocks.append(body)
         previous = i
-    prefix = (
-        "## Оглавление\n\n" + "\n".join(toc) + "\n\n" if 2 <= len(toc) <= 300 else ""
-    )
-    return prefix + "\n\n---\n\n".join(blocks) + "\n"
+    return "\n\n".join(blocks) + "\n"
 
 
 def chunks(text, op, size):
