@@ -43,15 +43,90 @@ def repair_markdown(data):
     return markdown_bytes(text)
 
 
-def recognize(page):
-    scale = min(3, 3800 / max(page.rect.width, page.rect.height, 1))
-    pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY)
+ARABIC = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufefc]")
+BAD = re.compile(r"[\ufffd-\uffff\ue000-\uf8ff□]")
+OTHER = re.compile(r"[A-Za-zА-Яа-яЁё]")
+
+
+def suspect(text):
+    return bool(BAD.search(text) or re.search(r"[ﺀ-ﻼ][À-ɏ]", text) or text.count("[") >= 3 or
+                len(re.findall(r"(?<!\S)[ء-ي](?!\S)", text)) >= 4)
+
+
+def arabic_blocks(page, force):
+    # Keep neighbouring translation lines digital, even in a shared PDF block.
+    groups = []
+    flags = pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text("dict", flags=flags, sort=True)["blocks"]:
+        for line in block.get("lines", []):
+            value = "".join(s["text"] for s in line["spans"]).strip()
+            if not value:
+                continue
+            box = pdf.Rect(line["bbox"])
+            ar = len(ARABIC.findall(value))
+            bad = len(BAD.findall(value))
+            target = bool(ar or bad)
+            if target and groups and groups[-1][0]:
+                last = groups[-1][1]
+                if box.y0 <= last.y1 + max(12, box.height) and box.y1 >= last.y0 - 4:
+                    groups[-1][1] |= box
+                    groups[-1][2].append(value)
+                    continue
+            groups.append([target, box, [value], box.height])
+
+    output = []
+    used = False
+    for target, box, lines, line_height in groups:
+        value = "\n".join(lines)
+        if not target:
+            output.append(value)
+            continue
+        if not force and not suspect(value):
+            output.append("\n" + value + "\n")
+            continue
+        used = True
+        clip = (box * page.rotation_matrix + (-5,-4,5,4)) & page.rect
+        mixed = len(OTHER.findall(value)) > 3
+        try:
+            result = recognize(page, clip, "ara+eng+rus" if mixed else "ara")
+            if not ARABIC.search(result) and box.height < 1.6 * max(1, line_height):
+                result = recognize(page, clip, "ara", "13")
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+            result = ""
+        ref = f"стр. PDF {page.number+1}"
+        if len(re.findall(r"[ء-ي]", result)) >= 2 and not BAD.search(result):
+            output.append(f"\n_Арабский текст · OCR, сверьте с оригиналом ({ref})._\n\n{result}\n")
+        else:
+            output.append(f"\n_Не удалось надёжно распознать фрагмент ({ref})._\n")
+            if mixed or not suspect(value):
+                output.append(value)
+    return "\n".join(output).strip(), used
+
+
+def send_sources(uid, data, pages, name):
+    # Copy the actual PDF pages, preserving glyphs and diacritics visually.
+    with pdf.open(stream=data, filetype="pdf") as source, pdf.open() as subset:
+        for index in pages:
+            subset.insert_pdf(source, from_page=index, to_page=index, links=False,
+                              annots=False, widgets=False, final=int(index == pages[-1]))
+        original = subset.tobytes(garbage=1)
+    if len(original) > 45_000_000:
+        raise InputError("Сверяй отмеченные места по исходному PDF.")
+    api("sendDocument", chat_id=uid,
+        caption="Оригинальные страницы для сверки в порядке книги. Номера в Markdown относятся к исходному PDF.",
+        files={"document": (name+"-original.pdf", original, "application/pdf")})
+
+
+def recognize(page, clip=None, lang=None, psm="6"):
+    area = clip or page.rect
+    scale = min(4 if clip else 3, 3800 / max(area.width, area.height, 1))
+    pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip)
     result = subprocess.run(
-        ["tesseract", "stdin", "stdout", "-l", os.getenv("OCR_LANG","rus+eng+ara")],
+        ["tesseract", "stdin", "stdout", "-l", lang or os.getenv("OCR_LANG","rus+eng+ara")] + (["--psm",psm] if clip else []),
         input=pix.tobytes("png"), capture_output=True, check=True, timeout=90)
     return result.stdout.decode().strip()
 
-def convert(data, force=False, progress=None):
+def convert(data, force=False, progress=None, arabic=False, sources=None):
     if b"%PDF-" not in data[:1024]:
         raise InputError("Файл не похож на PDF.")
     with pdf.open(stream=data, filetype="pdf") as doc:
@@ -62,6 +137,7 @@ def convert(data, force=False, progress=None):
         if progress:
             progress(0, len(doc))
         headers = None if force else md.IdentifyHeaders(doc)
+        sources = [] if sources is None else sources
         parts, missing, scans = [], [], 0
         for i in range(len(doc)):
             page = doc[i]
@@ -74,9 +150,25 @@ def convert(data, force=False, progress=None):
                 except Exception:
                     body = raw
                 body = body or raw
-            if force or not body or (len(raw)<30 and page.get_images()):
+            checked = False
+            if not force and (ARABIC.search(raw) or len(BAD.findall(raw)) >= 2):
+                if arabic or suspect(raw) or suspect(body):
+                    try:
+                        rebuilt, checked = arabic_blocks(page, arabic or not suspect(raw))
+                        if checked:
+                            body = rebuilt
+                            sources.append(i)
+                            scans += 1
+                    except (RuntimeError, ValueError):
+                        body = raw
+                        sources.append(i)
+            if not checked and (force or not body or (len(raw)<30 and page.get_images())):
                 try:
-                    body = recognize(page) or body
+                    body = recognize(page, lang="ara" if arabic else None) or body
+                    if ARABIC.search(body) or arabic:
+                        if i not in sources:
+                            sources.append(i)
+                        body = f"_OCR · сверьте с оригиналом, стр. PDF {i+1}._\n\n" + body
                     scans += 1
                 except (OSError, subprocess.SubprocessError):
                     pass
@@ -89,6 +181,8 @@ def convert(data, force=False, progress=None):
         if len(missing)==len(doc):
             raise InputError("Текст не найден. Проверь качество скана и языки Tesseract.")
         note = f"Страниц — {len(doc)}. Обработано OCR — {scans}."
+        if sources:
+            note += f" Сверьте арабский текст с PDF. Страниц для сверки — {len(sources)}."
         if missing:
             note += " Без текста — " + ", ".join(map(str,missing[:30])) + ("…" if len(missing)>30 else "")
         return markdown_bytes("\n\n---\n\n".join(parts)+"\n"), note
@@ -149,7 +243,7 @@ def handle(m):
         return say("Доступ закрыт. Команда /id покажет твой ID.")
     d = m.get("document")
     if not d:
-        return say("Пришли PDF до 19 МБ и 500 страниц. Для исправления кодировки пришли файл .md. Для принудительного распознавания добавь подпись /ocr к файлу.")
+        return say("Пришли PDF до 19 МБ и 500 страниц. Для исправления кодировки пришли файл .md. Повреждённые арабские вставки проверяю автоматически. Подпись /ara включает OCR всех найденных арабских блоков. Для принудительного распознавания добавь подпись /ocr к файлу.")
     if d.get("file_size",0)>LIMIT:
         return say("Раздели файл на части до 19 МБ.")
     is_md = (d.get("file_name") or "").lower().endswith(".md")
@@ -176,12 +270,19 @@ def handle(m):
             name += "-utf8"
             note = "Markdown · UTF-8 с меткой кодировки"
         else:
-            output,note = convert(bytes(data),m.get("caption","").strip()=="/ocr", progress.page)
+            mode = m.get("caption","").strip().lower()
+            sources = []
+            output,note = convert(bytes(data), mode=="/ocr", progress.page, mode=="/ara", sources)
         api("sendDocument",chat_id=uid,caption=note,
             files={"document":(name+".md",output,"text/markdown; charset=utf-8")})
         if is_md:
             progress.edit("✅ Копия Markdown в UTF-8 отправлена.")
             return
+        if sources:
+            try:
+                send_sources(uid, bytes(data), sources, name)
+            except Exception:
+                say("Markdown отправлен. Для сверки используй исходный PDF, отдельную копию отправить не удалось.")
         elapsed = duration(time.monotonic() - progress.started)
         progress.edit(f"✅ Готово · 100%\n{'🟩'*10}\n📄 Обработано {progress.total} из {progress.total} страниц\n⏱ Затрачено {elapsed}")
     except InputError as e:
@@ -271,4 +372,5 @@ if __name__=="__main__":
         except Exception as e:
             print("Telegram", type(e).__name__)
             time.sleep(5)
+
 
