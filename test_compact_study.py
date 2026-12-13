@@ -6,6 +6,7 @@ import checkrefs
 import hadith_refs
 import quran_verify
 import study
+import reserve_policy
 
 
 class CompactStudy(unittest.TestCase):
@@ -75,3 +76,16 @@ class CompactStudy(unittest.TestCase):
         self.assertEqual(citations.heading_labels(source, {(16,90):verse,(4,90):verse}), source)
         source = "90-oyat\n\n<!-- PdfScan source page: 8 -->\n\n" + verse
         self.assertEqual(citations.heading_labels(source, {(16,90):verse}), source)
+
+    def test_fallback_headings_need_relative_geometry_and_exact_text(self):
+        heading = "An independent chapter"
+        body = [f"This is a regular line of body text and it continues {i}." for i in range(4)]
+        rows = [f'<line yMin="100" yMax="118"><word>{heading}</word></line>']
+        rows += [f'<line yMin="{160+i*15}" yMax="{170+i*15}"><word>{value}</word></line>' for i,value in enumerate(body)]
+        xml = '<html><page height="700">' + "".join(rows) + '</page></html>'
+        source = "\n".join([heading] + body)
+        result = reserve_policy.format_headings(source, xml)
+        self.assertIn("## " + heading, result)
+        for value in body:
+            self.assertIn(value, result)
+        self.assertNotIn("## ", reserve_policy.format_headings(source.replace(heading, "Different text"), xml))
