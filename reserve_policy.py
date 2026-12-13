@@ -64,3 +64,47 @@ def recurring_image_pages(lines):
     flagged, but do not alone justify replacing a valid digital text layer."""
     return {int(r[0]) - 1 for line in lines if len(r := line.split()) > 4
             and r[0].isdigit() and r[2] == b"image" and int(r[3]) >= 55}
+
+
+def margin_key(text):
+    text = normalize(text).strip().casefold()
+    if AR.search(text) or len(text) > 110:
+        return ""
+    if re.fullmatch(r"[-–—]?\s*\d{1,5}\s*[-–—]?", text):
+        return "#"
+    text = re.sub(r"^\d{1,5}\s+|\s+\d{1,5}$", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def margin_sample(xml):
+    # Poppler's bounding boxes, not an arbitrary top/bottom line count.
+    from xml.etree import ElementTree as ET
+    root = ET.fromstring(xml)
+    out = set()
+    for page in root.findall(".//{*}page"):
+        height = float(page.attrib["height"])
+        for line in page.findall(".//{*}line"):
+            top, bottom = float(line.attrib["yMin"]), float(line.attrib["yMax"])
+            side = "top" if bottom <= .10 * height else "bottom" if top >= .90 * height else ""
+            if side:
+                value = " ".join("".join(w.itertext()) for w in line.findall("{*}word"))
+                key = margin_key(value)
+                if key:
+                    out.add((side, key))
+    return out
+
+
+def remove_margins(text, repeated):
+    # Only remove exact repeated marginal strings at the respective boundary.
+    # Require enough remaining content; keep single-line title/cover pages.
+    lines = text.splitlines()
+    nonempty = [i for i, line in enumerate(lines) if line.strip()]
+    if len(nonempty) < 5:
+        return text
+    remove = set()
+    for side, positions in (("top", nonempty[:2]), ("bottom", nonempty[-2:])):
+        for i in positions:
+            key = margin_key(lines[i])
+            if (side, key) in repeated:
+                remove.add(i)
+    return "\n".join(line for i, line in enumerate(lines) if i not in remove).strip()
