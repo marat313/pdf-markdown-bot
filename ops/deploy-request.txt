@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.3: source-preserving Arabic OCR alternatives, exact canonical lookup, scoped tafsir verse headings, inline references and document cleanup
+adaptive-v3.3 fix: repair unknown Arabic glyphs only when all readable letters and word order remain unchanged; require full regression pass
