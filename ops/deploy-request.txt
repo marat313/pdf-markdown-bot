@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-fix unreadable final page; preserve checkpoint and explicitly mark missing text
+adaptive-v1 geometry, multilingual OCR, source provenance and Quran/hadith reference safeguards
