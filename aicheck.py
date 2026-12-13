@@ -12,7 +12,6 @@ import os
 import re
 import subprocess
 import tempfile
-import unicodedata as ud
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -193,6 +192,8 @@ def review(parts, issues, path, data, reserve, check, stage, *, factory=client, 
                     continue
                 if requests_count>=PER_BOOK or stopped:
                     break
+                if not (aq.CANDIDATE.search(body) or "> Изображение на стр. PDF" in body or any(aq.corrupt(line) for line in body.splitlines())):
+                    continue
                 check()
                 inspected+=1
                 try:
@@ -244,7 +245,7 @@ def review(parts, issues, path, data, reserve, check, stage, *, factory=client, 
     finally:
         session.close()
     report=(f"ИИ-проверка Gemini 3.5 Flash-Lite: запросов — {requests_count}/{PER_BOOK}, "
-            f"предложенных чтений — {len(suggestions)}. Необработанные фрагменты сохранены.")
+            f"предложенных чтений — {len(suggestions)}; локально просмотрено проблемных страниц — {inspected}. Необработанные фрагменты сохранены.")
     if stopped:
         report+=" Остановлено: "+stopped+"."
     if suggestions:
