@@ -18,8 +18,12 @@ read -rp 'Stop sending books and wait for active jobs to finish. Type the projec
 [[ "$OK" == "$P" ]] || exit 1
 OLD=$(gcloud run jobs describe pdfscan-worker --project="$P" --region="$REGION" --format='value(spec.template.spec.template.spec.containers[0].image)')
 echo "Previous image: $OLD"
+gcloud run jobs executions list --job=pdfscan-worker --project="$P" --region="$REGION" --limit=5
 digest=$(sha256sum Dockerfile *.py upload.js | sha256sum)
-IMAGE="$REGION-docker.pkg.dev/$P/pdfscan/app:perf-${digest:0:16}"
+BASE_IMAGE="${OLD%%@*}"
+BASE_IMAGE="${BASE_IMAGE%:*}"
+[[ "$BASE_IMAGE" == "$REGION-docker.pkg.dev/$P/"* ]] || { echo "Unexpected existing image registry"; exit 1; }
+IMAGE="$BASE_IMAGE:perf-${digest:0:16}"
 docker build --platform linux/amd64 -t "$IMAGE" .
 docker run --rm -e OWNER_ID=42 -e BOT_TOKEN=test "$IMAGE" python -m unittest -v
 gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
