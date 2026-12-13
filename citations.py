@@ -65,6 +65,9 @@ EXTRA = {
     5: "Maidah",
     9: "Tawbah",
     18: "Кехф Кахф Кәһф Кахаф",
+    20: "Toha Taha To-ha Тоҳа Таха Таһа",
+    28: "Qasos Qasas Qasaslar Касас Қасос",
+    83: "Mutoffifin Mutaffifin Mutatfifin Мутоффифин",
     19: "Мәриям",
     23: "Muminun",
     24: "Noor",
@@ -113,7 +116,7 @@ def lookup(entries):
 S = r"[ \t\u00a0]*(?:\n[ \t]*)?"
 NAME = r"(?:(?:аль?|ар|ас|аш|ат|ан|аз|ад|al|ar|as|ash|at|an|az|ad|el)[ ‑–-])?[^\W\d_][\w\u064b-\u065f’‘ʻʼ'‑–-]{0,32}"
 LABEL = r"(?:сураси(?:нинг)?|surasi(?:ning)?|сүрө(?:сү|сүнүн)?|сүре(?:сі|сінің)?|s[uü]resi|сура)"
-AY = r"(?:аят(?:ы|тар|ов|а)?|оят(?:лар|ида|и)?|oyat(?:lar|ida|i)?|ayahs?|verses?|âyet|ayet|الآي(?:ة|ات)|آية|آیه)"
+AY = r"(?:аят(?:ы|тар|ов|а)?|оят(?:лар(?:дан|ида)?|дан|ида|и)?|oyat(?:lar(?:dan|ida)?|dan|ida|i)?|ayahs?|verses?|âyet|ayet|الآي(?:ة|ات)|آية|آیه)"
 PREFIX = r"(?:сура|сүрө|сүре|surah?|sûre|سورة|سوره)"
 NUM = r"(?P<start>\d{1,3})(?:[ \t]*[-–—−][ \t]*(?P<end>\d{1,3}))?(?!\d)"
 NAMED = re.compile(
