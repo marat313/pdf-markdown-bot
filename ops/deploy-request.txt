@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v2: preserve digital prose in fallback, geometry margins, vocalized canonical Quran excerpts and unnumbered hadith attributions
+adaptive-v3: compact Quran verification, exact RTL evidence, verse ranges and headings, page-indexed hadiths, Poppler geometry and OCR safeguards
