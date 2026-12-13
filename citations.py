@@ -268,7 +268,7 @@ def heading_labels(text, verses):
                 break
         if not quote or len(arabic_key(" ".join(quote))) < 16:
             continue
-        if re.search(r"\[\d+:\d+", after[:end+160]):
+        if re.search(r"\[\d+:\d+|Коран\s+\d+:\d+", after[:end+160]):
             continue
         hits = [n for n, value in groups.get(number, [])
                 if matched_excerpt("\n".join(quote), value)[0]]
