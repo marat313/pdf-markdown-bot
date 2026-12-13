@@ -7,6 +7,7 @@ from urllib.parse import unquote
 from http.server import ThreadingHTTPServer
 
 import bot, uploads
+import aicheck
 
 
 def sha(data):
@@ -313,6 +314,8 @@ def worker(store, job):
             else:
                 doc = req["document"]
             progress = Progress(store, prefix)
+            if opts.get("ai_check") is True and aicheck.enabled():
+                progress.ai_reserve = lambda: aicheck.claim_daily(store)
             if info:
                 checkpoint = "backup/" + sha(uploads.binding(info["identity"], opts) + bot.engine.CONVERTER_REV)
 
