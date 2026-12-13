@@ -482,7 +482,9 @@ def convert_job(d, o, job):
         if info:
             detail += f" · {info.get('step', 'Анализ')} · OCR {info.get('ocr', 0)} · проверить {info.get('issues', 0)}"
             times["Анализ"] = info["prep"]
-            times["Страницы с OCR"] = info["ocr_time"]
+            times["Страницы с OCR (сумма по процессам)"] = info["ocr_time"]
+            if "page_work_seconds" in info:
+                times["Работа страниц (сумма по процессам)"] = info["page_work_seconds"]
         job["status"] = live["status"] = detail
         if n < total:
             progress.page(n, total, info)
