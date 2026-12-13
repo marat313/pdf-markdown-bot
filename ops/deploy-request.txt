@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v1 geometry, multilingual OCR, source provenance and Quran/hadith reference safeguards
+adaptive-v2: preserve digital prose in fallback, geometry margins, vocalized canonical Quran excerpts and unnumbered hadith attributions
