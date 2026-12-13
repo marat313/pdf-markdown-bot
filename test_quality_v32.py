@@ -31,7 +31,7 @@ class QualityV32(unittest.TestCase):
     def test_local_header_repeats_and_preserve_unique_chapter(self):
         parts = []
         for i in range(60):
-            title = "A short running title" if i in (12,14,16,18) else f"Unique title {i}"
+            title = "A short running title" if i in (12,14,16,18) else f"Unique title {chr(65+i//26)}{chr(65+i%26)}"
             if i == 11:
                 title = "## A short running title"
             body = title + "\n\nThis sentence has  two spaces.\nAnother paragraph has its own sentence.\nThe original text is not deleted.\nFinal paragraph."
@@ -39,7 +39,7 @@ class QualityV32(unittest.TestCase):
         clean,removed = continuity.clean_parts(parts)
         self.assertEqual(removed,4)
         self.assertIn("## A short running title",clean[11][1])
-        self.assertIn("Unique title 19",clean[19][1])
+        self.assertIn("Unique title AT",clean[19][1])
         self.assertIn("This sentence has two spaces.",clean[12][1])
         self.assertNotIn("A short running title",clean[12][1])
 
