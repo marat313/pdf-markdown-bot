@@ -156,6 +156,10 @@ class Gateway:
             bot.TOKEN.encode(), f"update:{key}".encode(), "sha256"
         ).hex()[:32]
         text = message.get("text", "").strip()
+        if text == "/aicheckoff":
+            link = self.store.get("latest-link")
+            if link and not self.store.get(link + "/status"):
+                self.store.remove("latest-link")
         if text in ("/status", "/stats", "Статус", "/cancel", "Отмена"):
             job = self.store.get("latest")
             state = self.status(job) if job else {}
