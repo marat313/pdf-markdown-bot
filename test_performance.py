@@ -47,3 +47,43 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), data)
             with self.assertRaises(ValueError):
                 cloud.download(Store(), "test/", {"total": len(data), "identity": "bad"}, path)
+
+    def test_unreadable_final_page_keeps_checkpoint_and_order(self):
+        import reserve
+        import bot
+        import subprocess
+        import study
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.pdf"
+            path.write_bytes(document(12))
+            options = dict(bot.DEFAULT, mode="fast")
+            # Exercise the real failed-extraction branch of the last-resort reader.
+            with patch.object(reserve, "call", side_effect=subprocess.TimeoutExpired("poppler", 90)):
+                failed = reserve.read(path, 11, options, True)
+            self.assertIn("Страница PDF 12: текст не извлечён", failed[0])
+            self.assertFalse(failed[1])
+            original = reserve.read
+            def read_one(path, i, opt, illustrated):
+                return failed if i == 11 else original(path, i, opt, illustrated)
+            checkpoints = []
+            import copy
+            def save(state):
+                checkpoints.append(copy.deepcopy(state))
+            with patch.dict(os.environ, PDFSCAN_WORKERS="4"), patch.object(reserve, "read", read_one):
+                result = reserve.process(path, options, lambda *args: None, None, save, {})
+                resumed = reserve.process(path, options, lambda *args: None, checkpoints[0], None, {})
+            self.assertEqual([i for i, _ in result[0]], list(range(12)))
+            self.assertEqual(resumed[0], result[0])
+            self.assertIn("Без извлечённого текста — 1 стр.: 12", result[1])
+            self.assertIn(11, result[4])
+            text = engine.assemble(result[0])
+            self.assertIn("Chapter 1", text)
+            self.assertIn("Chapter 11", text)
+            self.assertIn(failed[0], text)
+            self.assertIn(failed[0], study.prepare(text)[0])
+
+    def test_all_unreadable_is_not_reported_as_success(self):
+        options = {"mode": "fast", "lang": "auto", "spec": ""}
+        with self.assertRaises(engine.InputError):
+            engine.process(None, [0], options, lambda *args: None, safe=True,
+                           alternate=lambda i: ("> ⚠ Страница PDF 1: текст не извлечён. Сверить с оригиналом.", False, ["ошибка"]))
