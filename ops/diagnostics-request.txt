@@ -1,1 +1,1 @@
-Read-only diagnostic request: verify configured identity and inspect Cloud Run worker.
+Read-only diagnostic request: investigate 330-page job crashes and worker count.
