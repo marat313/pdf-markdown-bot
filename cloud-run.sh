@@ -5,8 +5,13 @@ set +x
 cd "$(dirname "$0")"
 MODE=${1:-plan}
 REGION=us-central1
+CPU=${PDFSCAN_CPU:-2}
+RAM=${PDFSCAN_RAM:-4Gi}
+WORKERS=${PDFSCAN_WORKERS:-$CPU}
+[[ $CPU =~ ^(2|4|8)$ && $WORKERS =~ ^[1-8]$ ]] && (( WORKERS <= CPU )) || { echo "Invalid CPU/worker count"; exit 2; }
+case "$CPU:$RAM" in 2:4Gi|4:8Gi|8:16Gi|8:32Gi) ;; *) echo "Unsupported CPU/RAM pair"; exit 2;; esac
 if [[ $MODE == plan ]]; then
-  echo 'Plan only. No changes. HTTP: 0–1 instances. Conversion: 2 vCPU / 4 GiB, 2h timeout. Private storage in us-central1. Billing required.'
+  echo "Plan only. No changes. Conversion: $CPU vCPU / $RAM, $WORKERS workers, 2h timeout. Billing required."
   exit 0
 fi
 [[ $MODE == check || $MODE == prepare || $MODE == activate || $MODE == rollback ]] || exit 2
@@ -91,7 +96,7 @@ docker run --rm -e OWNER_ID=42 -e BOT_TOKEN=test "$IMAGE" python -m unittest -q
 docker push "$IMAGE"
 COMMON=(--region="$REGION" --image="$IMAGE" --command=python --args=-u,cloud.py --set-secrets="BOT_TOKEN=$SECRET:latest")
 ENV="OWNER_ID=$OWNER,PDFSCAN_BUCKET=$BUCKET"
-gcloud run jobs deploy "$JOB" "${COMMON[@]}" --service-account="$JOB@$PROJECT.iam.gserviceaccount.com" --set-env-vars="$ENV,PDFSCAN_WORKERS=2" --cpu=2 --memory=4Gi --task-timeout=7200s --tasks=1 --parallelism=1 --max-retries=0
+gcloud run jobs deploy "$JOB" "${COMMON[@]}" --service-account="$JOB@$PROJECT.iam.gserviceaccount.com" --set-env-vars="$ENV,PDFSCAN_WORKERS=$WORKERS" --cpu="$CPU" --memory="$RAM" --task-timeout=7200s --tasks=1 --parallelism=1 --max-retries=0
 gcloud run jobs add-iam-policy-binding "$JOB" --region="$REGION" --member="serviceAccount:$WEB@$PROJECT.iam.gserviceaccount.com" --role=roles/run.jobsExecutorWithOverrides >/dev/null
 gcloud run deploy "$WEB" "${COMMON[@]}" --service-account="$WEB@$PROJECT.iam.gserviceaccount.com" --set-env-vars="$ENV,PDFSCAN_JOB=$BASE" --cpu=1 --memory=1Gi --min-instances=0 --max-instances=1 --concurrency=4 --timeout=180 --allow-unauthenticated
 URL=$(gcloud run services describe "$WEB" --region="$REGION" --format='value(status.url)')
