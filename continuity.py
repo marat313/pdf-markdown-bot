@@ -17,7 +17,7 @@ FOOT = re.compile(r"^(?:\d{1,3}\s*[-.)]\s+|(?:примечание|сноска|
 
 
 def plain(s):
-    return bool(s and not SPECIAL.match(s) and not FOOT.match(s) and not AR.search(s)
+    return bool(s and not SPECIAL.match(s) and not FOOT.match(s) and not AR.search(s.replace("ﷺ", "").replace("ﷻ", ""))
                 and LET.search(s) and not re.search(r"\[\d+:\d+|https?://|⟦Q", s))
 
 
