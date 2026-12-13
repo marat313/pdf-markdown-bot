@@ -80,9 +80,10 @@ def read(path, i, opt, illustrated):
         flags.append("ошибка OCR")
     if raw:
         return engine.reflow(raw, set())[0], False, flags
-    raise engine.InputError(
-        f"Не удалось прочитать страницу PDF {page} даже через Poppler. Проверь оригинал и диапазон страниц."
-    )
+    # A single unreadable page must not discard the rest of the book.
+    # Do not invent text or claim that this is a blank page.
+    return (f"> ⚠ Страница PDF {page}: текст не извлечён. Сверить с оригиналом.",
+            False, flags + ["текст не извлечён; страница требует ручной проверки"])
 
 
 def process(path, opt, tick, previous, save, metrics):
