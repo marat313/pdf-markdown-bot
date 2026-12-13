@@ -66,3 +66,47 @@ def suitable(source, candidate):
     if any(source.count(c) > candidate.count(c) for c in "ﷺﷻ۝﴿﴾"):
         return False
     return True
+
+
+# Alternative OCR reading is carried only until the book-level reference pass.
+# Encoding prevents Markdown, citation or layout parsers from treating it as prose.
+import base64
+
+CANDIDATE = re.compile(r"<!-- PdfScan OCR candidate: ([A-Za-z0-9+/=]+) -->")
+
+
+def pack_candidate(source, candidate):
+    if not candidate or len(candidate)>12000 or normal(source)==normal(candidate):
+        return source
+    encoded=base64.b64encode(candidate.encode("utf-8")).decode("ascii")
+    return source+"\n"+f"<!-- PdfScan OCR candidate: {encoded} -->"
+
+
+def unpack_candidate(line):
+    m=CANDIDATE.fullmatch(line.strip())
+    if not m:
+        return None
+    try:
+        return base64.b64decode(m[1],validate=True).decode("utf-8")
+    except (ValueError,UnicodeError):
+        return None
+
+
+def strip_candidates(text):
+    return re.sub(r"(?m)^[ \t]*"+CANDIDATE.pattern+r"[ \t]*\n?", "", text)
+
+
+def reference_repair(source, candidate):
+    """A bibliographic Arabic reference is not Quran prose.
+
+    Preserve the existing spatial number repair for an explicitly named
+    surah reference; do not extend this exception to ordinary quotations.
+    """
+    if not numbers(source) or numbers(source)!=numbers(candidate):
+        return False
+    if not (re.search(r"[\ufb50-\ufdff\ufe70-\ufefc]",source)
+            and re.search(r"سورة|الآية|آية|آیه",candidate)):
+        return False
+    import citations, checkrefs
+    labelled=citations.label(candidate,checkrefs.ALIASES,checkrefs.LIMITS)
+    return labelled!=candidate
