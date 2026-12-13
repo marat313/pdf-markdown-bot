@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.3 fix: repair unknown Arabic glyphs only when all readable letters and word order remain unchanged; require full regression pass
+adaptive-v3.3 plus optional aicheck: disabled by default, bounded image-only review, no API credentials or permission changes, require full regression pass
