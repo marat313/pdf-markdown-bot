@@ -43,7 +43,7 @@ jobs:
           [[ "$OLD" == "$IMAGE_BASE"@* || "$OLD" == "$IMAGE_BASE":* ]]
           echo "Previous image: $OLD"
           gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format='yaml(spec.template.spec.template.spec.containers[0].resources)'
-          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region="$REGION" --format=json | python -c 'import json,sys; rows=json.load(sys.stdin); active=[r["metadata"]["name"] for r in rows if not r.get("status",{}).get("completionTime")]; print("Unfinished executions:",active); sys.exit(bool(active))'
+          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region="$REGION" --format=json | python -c 'import json,sys; rows=json.load(sys.stdin); active=[r["metadata"]["name"] for r in rows if int(r.get("status",{}).get("runningCount",0)) > 0 or not (r.get("status",{}).get("completionTime") or any(c.get("type")=="Completed" and c.get("status") in ("True","False") for c in r.get("status",{}).get("conditions",[])))]; print("Unfinished executions:",active); sys.exit(bool(active))'
           IMAGE="$IMAGE_BASE:perf-$GITHUB_SHA"
           gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
           docker tag pdfscan-test "$IMAGE"
