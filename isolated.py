@@ -10,6 +10,7 @@ import tempfile
 import time
 
 import engine
+from pipeline import worker_count
 from engine import InputError
 
 
@@ -54,7 +55,7 @@ def run(folder, path, backend="read"):
         if not idx or len(idx) > 1500:
             raise InputError("Выбери от 1 до 1500 страниц в меню «Страницы».")
         tick(len(previous["parts"]) if previous else 0, len(idx))
-        if backend in ("read", "safe") and os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) >= 8:
+        if backend in ("read", "safe") and worker_count() > 1 and len(idx) >= 8:
             import pipeline
 
             result = pipeline.process(
