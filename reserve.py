@@ -6,7 +6,8 @@ import io
 import os
 import re
 import subprocess
-import unicodedata
+from collections import Counter
+from xml.etree.ElementTree import ParseError
 from PIL import Image
 import engine
 import vision
@@ -106,8 +107,23 @@ def process(path, opt, tick, previous, save, metrics):
         }
     except ERRORS:
         images = set(idx)
+    margins = Counter()
+    if len(idx) >= 5 and opt["mode"] not in ("ocr", "fast"):
+        sample = sorted({idx[round(k * (len(idx) - 1) / (min(12, len(idx)) - 1))]
+                         for k in range(min(12, len(idx)))})
+        for i in sample:
+            try:
+                margins.update(reserve_policy.margin_sample(call(
+                    "pdftotext", "-f", str(i+1), "-l", str(i+1), "-bbox-layout", path, "-"
+                )))
+            except (*ERRORS, ParseError, KeyError):
+                continue
+    repeated = {key for key, n in margins.items() if n >= 3}
     def alternate(i):
-        return read(path, i, opt, i in images)
+        body, used, flags = read(path, i, opt, i in images)
+        if not used:
+            body = reserve_policy.remove_margins(body, repeated)
+        return body, used, flags
 
     def convert(results=None):
         return list(engine.process(
