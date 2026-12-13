@@ -319,7 +319,7 @@ def prepare(text):
         prev_end = m.end()
         # Insert the canonical quotation only after a standalone reference.
         # References in the middle of prose remain linked to the appendix.
-        tail = re.match(r"[ \t.,;:»”)]*(?=\n|$)", body[prev_end:])
+        tail = re.match(r"[ \t.,;:»”)*_]*(?=\n|$)", body[prev_end:])
         if tail is not None and start == end and (matched or explicit):
             partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
             annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial)
@@ -331,6 +331,15 @@ def prepare(text):
                     fallback_count += 1
             if matched == verses[0] or (annotation and not matched):
                 inline_full.add((n, start))
+        if tail is not None and start < end and explicit:
+            annotation = quran_verify.range_note(n, start, end, quote, verses, explicit=True)
+            if annotation:
+                result.extend((tail[0], annotation))
+                prev_end += len(tail[0])
+                inline_count += 1
+                if not status.startswith(("совпадает с огласовками", "буквы совпадают")):
+                    fallback_count += 1
+                inline_full.update((n, i) for i in range(start, end+1))
         label = f"{n}:{start}" + (f"–{end}" if start != end else "")
         appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
     result.append(body[prev_end:])
@@ -343,7 +352,7 @@ def prepare(text):
     if not db:
         notes.append("База Tanzil недоступна. Сверка не выполнена.")
     if inline_count:
-        notes.append(f"Огласованные эталонные цитаты рядом со ссылками — {inline_count}. Из них полных аятов по явной ссылке без подтверждённых границ — {fallback_count}. Исходное чтение сохранено; эталон отмечен как служебный.")
+        notes.append(f"Огласованные эталонные цитаты рядом со ссылками — {inline_count}. Из них эталонов по явной ссылке без подтверждённых границ — {fallback_count}. Исходное чтение сохранено; эталон отмечен как служебный.")
     if inferred:
         notes.append(f"Найдено уникальных буквенных совпадений без ссылки — {len(inferred)}. Это кандидаты, не подтверждение цитирования.")
     if counts["skipped"]:
@@ -359,7 +368,7 @@ def prepare(text):
                 "\n\n---\n\n",
                 MARKER,
                 "\n\n## Служебная сверка PdfScan\n\n",
-                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Огласованные вставки из Tanzil отделены от авторского текста. При явной ссылке и повреждённой цитате приведён полный аят для сверки; это не подтверждает границы цитирования. Диапазоны и остальные эталоны приведены в приложении. Переводы и хадисы не проверялись.\n\n",
+                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Огласованные вставки из Tanzil отделены от авторского текста. При явной ссылке и повреждённой цитате приведён полный аят для сверки; это не подтверждает границы цитирования. Короткие диапазоны могут быть приведены рядом со ссылкой, длинные — в приложении. Переводы и хадисы не проверялись.\n\n",
                 "\n\n".join(notes),
             ]
         )
