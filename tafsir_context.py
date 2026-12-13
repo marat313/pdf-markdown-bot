@@ -66,5 +66,5 @@ def label(text, verses, names, limits):
     if len(candidates)<2:
         return text
     for offset,n,i in reversed(candidates):
-        text=text[:offset]+f"\n\nКоран {n}:{i} (по заглавию и разделу тафсира)\n"+text[offset:]
+        text=text[:offset]+f"\n\nСсылка по заглавию и разделу тафсира: Коран {n}:{i}\n"+text[offset:]
     return text
