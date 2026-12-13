@@ -461,6 +461,7 @@ def convert_job(d, o, job):
     )
     snapshot = None
     unreadable_count = 0
+    quality_count = 0
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
@@ -506,7 +507,7 @@ def convert_job(d, o, job):
         job.attach(tick)
 
     def process():
-        nonlocal snapshot, unreadable_count
+        nonlocal snapshot, unreadable_count, quality_count
         global last
         if isinstance(d, list):
             with pdf.open() as out:
@@ -565,7 +566,7 @@ def convert_job(d, o, job):
                 times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
                 unreadable_count = sum(body.startswith("> ⚠ Страница PDF ") for _, body in parts)
-                text = engine.assemble(parts)
+                text = engine.assemble(parts, provenance=(o["mode"] == "ai" and fmt == "md"))
                 if progress.total and time.monotonic() - progress.started > 5:
                     stage("Страницы обработаны. Формирую файл…")
             else:
@@ -620,6 +621,7 @@ def convert_job(d, o, job):
                         note += " /again — повторить файл с текущими настройками."
         else:
             raise InputError("Поддерживаются PDF, фото, MD, TXT, DOCX и EPUB.")
+        quality_count = len(issues)
         last = None if large else (d, o, issues)
         if op in ("chapters", "chunks"):
             send(name + ".zip", engine.chunks(text, op, 30000), note)
@@ -631,6 +633,8 @@ def convert_job(d, o, job):
             if o["mode"] == "ai" and fmt == "md" and op in ("book", "preview"):
                 text, summary = study.prepare(text)
                 note += " " + summary
+                if issues:
+                    text += "\n\n---\n\n## Служебный отчёт о качестве PDF\n\n" + report + "\n"
             elif o["mode"] in ("original", "islam", "ai") and op in ("book", "preview"):
                 text = engine.checkrefs.number_references(text)
             if not text.strip():
@@ -664,7 +668,7 @@ def convert_job(d, o, job):
         details = "\n".join(f"{key} — {value:.1f} с" for key, value in times.items())
         print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
         progress.edit(
-            (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else "✅ Готово · 100% · ")
+            (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else f"✅ Файл отправлен · проверить страниц: {quality_count} · " if quality_count else "✅ Готово · 100% · ")
             + duration(time.monotonic() - progress.started + times.get("Загрузка", 0))
             + "\n"
             + details
