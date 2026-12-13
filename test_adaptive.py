@@ -76,3 +76,11 @@ class AdaptiveTests(unittest.TestCase):
     def test_repeated_source_text_is_not_silently_removed(self):
         source = "كلام كلام [َ] كلام كلام\nكلام كلام [َ] كلام كلام"
         self.assertIn(source, study.prepare(source)[0])
+
+    def test_unlabelled_quran_requires_unique_literal_match(self):
+        quote = "إِنَّ اللَّهَ يَأْمُرُ بِالْعَدْلِ وَالْإِحْسَانِ وَإِيتَاءِ ذِي الْقُرْبَىٰ"
+        text = "<!-- PdfScan source page: 17 -->\n\n" + quote
+        verses = {(16, 90): quote + " وَيَنْهَىٰ عَنِ الْفَحْشَاءِ"}
+        self.assertEqual(study.unlabelled_matches(text, verses), [((16, 90), 17)])
+        verses[(1, 1)] = quote
+        self.assertEqual(study.unlabelled_matches(text, verses), [])
