@@ -11,6 +11,7 @@ import reading
 import hadith_refs
 import quran_verify
 import citations
+import arabic_quality
 
 REF = re.compile(
     r"(?<![!\w])[\[(](\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?[\])](?!\()|(?:Коран|Qur[’']?an|قرآن)\s+(\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?",
@@ -121,14 +122,13 @@ def assess(quote, verses):
     full = " ".join(verses)
     if compact(quote) == compact(full):
         return "совпадает с огласовками без учёта пробелов"
-    q = quran_verify.key(quote)
-    ref = quran_verify.key(full)
-    if q and q == ref:
-        return "буквы совпадают, знаки или огласовки различаются"
-    if len(q) >= 10 and q in ref:
-        return "совпадает фрагмент по буквам"
-    if len(verses) == 1 and quran_verify.matched_excerpt(quote, verses[0])[1] == "rtl":
+    found, method = quran_verify.matched_excerpt(quote, full)
+    if method == "rtl":
         return "совпадает после исправления порядка RTL"
+    if found == full:
+        return "буквы совпадают, знаки или огласовки различаются"
+    if found:
+        return "совпадает фрагмент по буквам"
     return "требуется сверка"
 
 
@@ -159,19 +159,27 @@ def quote_candidates(before):
     return blocks
 
 
-def choose_quote(before, verses):
+def choose_quote(before, verses, allow_alternative=False):
     candidates = quote_candidates(before)
-    if not candidates:
-        return ""
-    # Prefer strong literal evidence over position. Do not repair a damaged
-    # quote by replacing it with the reference verse.
+    # First prefer the original digital reading, then try OCR alternatives
+    # only if the verse reference is independently established.
+    statuses = ("совпадает с огласовками", "буквы совпадают", "совпадает фрагмент", "совпадает после исправления")
     for q in candidates:
-        if assess(q, verses).startswith(("совпадает с огласовками", "буквы совпадают")):
+        if assess(q, verses).startswith(statuses):
             return q
-    for q in candidates:
-        if assess(q, verses).startswith(("совпадает фрагмент", "совпадает после исправления")):
-            return q
-    return candidates[0]
+    if allow_alternative:
+        section = re.split(r"(?m)^\s*(?:<!-- PdfScan source page: \d+ -->|#{1,6}[ \t].*)\s*$",before)[-1]
+        alternatives=[]
+        for line in reversed(section.splitlines()):
+            value=arabic_quality.unpack_candidate(line)
+            if value:
+                alternatives.append(value)
+            if len(alternatives)>=5:
+                break
+        for q in alternatives:
+            if assess(q, verses).startswith(statuses):
+                return q
+    return candidates[0] if candidates else ""
 
 
 def unmatched(quote, verses, start):
@@ -292,11 +300,11 @@ def prepare(text):
         before = body[max(prev_end, m.start() - 3500) : m.start()]
         # A nearby passage is only a candidate, not evidence that the author cited it.
         verses = [db[n, i] for i in range(start, end + 1)]
-        quote = choose_quote(before, verses)
-        status = assess(quote, verses)
         prefix = body[max(0, m.start() - 180):m.start()]
         key = f"{n}:{start}" + (f"–{end}" if start != end else "")
         explicit = bool(m[4]) or citations.label(prefix, names, checkrefs.LIMITS).rstrip().endswith(f"[{key}]")
+        quote = choose_quote(before, verses, allow_alternative=explicit)
+        status = assess(quote, verses)
         matched, method = quran_verify.matched_excerpt(quote, verses[0]) if start == end else (None, "")
         # A bare numerical bracket can be a hadith or a footnote reference.
         # Without explicit surah evidence or literal Quran match, leave it unchanged.
@@ -368,7 +376,7 @@ def prepare(text):
                 "\n\n---\n\n",
                 MARKER,
                 "\n\n## Служебная сверка PdfScan\n\n",
-                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Огласованные вставки из Tanzil отделены от авторского текста. При явной ссылке и повреждённой цитате приведён полный аят для сверки; это не подтверждает границы цитирования. Короткие диапазоны могут быть приведены рядом со ссылкой, длинные — в приложении. Переводы и хадисы не проверялись.\n\n",
+                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Цифровое чтение сохранено; варианты OCR используются только при подтверждённом совпадении с указанным аятом. Огласованные вставки из Tanzil отделены от авторского текста. При явной ссылке и повреждённой цитате приведён полный аят для сверки; это не подтверждает границы цитирования. Короткие диапазоны могут быть приведены рядом со ссылкой, длинные — в приложении. Переводы и хадисы не проверялись.\n\n",
                 "\n\n".join(notes),
             ]
         )
@@ -400,7 +408,7 @@ def prepare(text):
                 "\n~~~text\n# PLEASE DO NOT REMOVE" + notice[1].rstrip() + "\n~~~\n"
             )
     return (
-        "".join(result).rstrip() + "\n",
+        arabic_quality.strip_candidates("".join(result)).rstrip() + "\n",
         f"Ссылок на аяты для сверки — {serial}. Расхождений — {counts['требуется сверка']}. Без цитаты рядом — {counts['нет привязанного арабского фрагмента']}. Возможных ссылок на хадисы — {hadith_count} (не сверены). "
         + " ".join(notes),
     )
