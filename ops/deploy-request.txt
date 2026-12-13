@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.1: continuous book text, repeated margins, raster-region OCR using Tesseract, canonical verse fallback at explicit references
+adaptive-v3.2: local chapter headers and prose spacing; corrupt Arabic glyph detection, region-only retry, numeric retention, short verse ranges and hadith aliases
