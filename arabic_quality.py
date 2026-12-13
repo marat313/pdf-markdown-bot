@@ -10,7 +10,7 @@ MARKS = re.compile(r"[\u064b-\u065f\u0670]")
 
 def normal(s):
     # Normalize presentation forms for comparison only, not for output.
-    return ud.normalize("NFKC", s)
+    return ud.normalize("NFKC", s.replace("ﷺ", " ").replace("ﷻ", " "))
 
 
 def foreign_count(s):
