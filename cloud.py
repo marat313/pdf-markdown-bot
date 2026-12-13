@@ -2,6 +2,7 @@
 
 import base64, hashlib, hmac, json, os, re, secrets, tempfile, time
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
 from http.server import ThreadingHTTPServer
 
@@ -267,19 +268,27 @@ class Progress(dict):
 
 
 def download(store, prefix, info, path):
+    started = time.monotonic()
     hashes = []
-    with path.open("wb") as out:
-        for pos in range(0, info["total"], uploads.CHUNK):
-            chunk = store.get(prefix + "part/" + str(pos), binary=True)
-            if not chunk:
-                raise ValueError("Missing part")
-            hashes.append(sha(chunk))
-            out.write(chunk)
+    offsets = range(0, info["total"], uploads.CHUNK)
+    # Download bounded groups in parallel, preserve byte order and verify every part.
+    def fetch_part(pos):
+        chunk = store.get(prefix + "part/" + str(pos), binary=True)
+        if not chunk or len(chunk) != min(uploads.CHUNK, info["total"] - pos):
+            raise ValueError("Missing or invalid part")
+        return chunk
+
+    with ThreadPoolExecutor(max_workers=3) as pool, path.open("wb") as out:
+        for start in range(0, len(offsets), 3):
+            for chunk in pool.map(fetch_part, offsets[start:start + 3]):
+                hashes.append(sha(chunk))
+                out.write(chunk)
     if (
         path.stat().st_size != info["total"]
         or sha("".join(hashes).encode()) != info["identity"]
     ):
         raise ValueError("Bad digest")
+    print(f"PDF timing stage=storage_download bytes={info['total']} seconds={time.monotonic()-started:.2f}", flush=True)
 
 
 def worker(store, job):
@@ -317,7 +326,11 @@ def worker(store, job):
                     tick.backup = save
 
                 progress.attach = attach
-            bot.convert_job(doc, opts, progress)
+            started = time.monotonic()
+            try:
+                bot.convert_job(doc, opts, progress)
+            finally:
+                print(f"PDF timing stage=conversion_and_send seconds={time.monotonic()-started:.2f}", flush=True)
             if info and (bot.counts["done"] or bot.stop.is_set()):
                 store.remove(checkpoint)
             if bot.counts["done"]:
