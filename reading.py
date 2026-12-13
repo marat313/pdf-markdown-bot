@@ -209,7 +209,10 @@ def reconstruct(page, recognize, warnings, force=False):
                 and re.search(r"[.!?»:…]$", groups[-1][3])
                 and s[:1].isupper()
             )
-            and y - groups[-1][2] <= size * (2.5 if k == "image" else 1.94)
+            and (k != "image" or (y - groups[-1][2] >= .30 * size
+                 and min(box.x1,groups[-1][1].x1)-max(box.x0,groups[-1][1].x0)
+                     >= .25*min(box.width,groups[-1][1].width)))
+            and y - groups[-1][2] <= size * (1.35 if k == "image" else 1.94)
         ):
             g = groups[-1]
             g[1] |= box
@@ -240,7 +243,10 @@ def reconstruct(page, recognize, warnings, force=False):
                 # Compare against a number independently recovered from glyph coordinates.
                 checked_source = recover_number(trace, box, s, require_reference=False)
                 if arabic_quality.suitable(checked_source, value):
-                    result.append(space(value))
+                    if arabic_quality.reference_repair(checked_source, value):
+                        result.append(space(value))
+                    else:
+                        result.append(arabic_quality.pack_candidate(s, space(value)))
                     warnings.append("локальный OCR повреждённой арабской кодировки · сверить")
                 else:
                     result.append(s)
@@ -258,7 +264,16 @@ def reconstruct(page, recognize, warnings, force=False):
                 and not re.search("[�a-zA-Zа-яА-Я]", value)
                 and (k != "raster" or (letters >= 6 and noise(value) < 5))
             ):
-                result.append(space(value))
+                if k == "image" and arabic_quality.arabic_count(s) >= 6:
+                    checked_source = recover_number(trace, box, s, require_reference=False)
+                    if arabic_quality.reference_repair(checked_source,value):
+                        result.append(space(value))
+                    elif arabic_quality.numbers(checked_source) == arabic_quality.numbers(value):
+                        result.append(arabic_quality.pack_candidate(s,space(value)))
+                    else:
+                        result.append(s)
+                else:
+                    result.append(space(value))
                 warnings.append("арабский OCR · сверить")
             else:
                 warnings.append("фрагмент без уверенного распознавания")
