@@ -450,6 +450,9 @@ def dispatch(m):
     return reply(options() + "\nПришли файл.", HOME)
 
 
+import continuity
+
+
 def convert_job(d, o, job):
     global last
     large = isinstance(d, uploads.Book)
@@ -535,6 +538,7 @@ def convert_job(d, o, job):
         ext = Path(filename).suffix.lower()[1:]
         op = o["op"]
         fmt = o["fmt"]
+        margin_repairs = 0
         if ext in ("jpg", "jpeg", "png", "webp", "tiff", "bmp"):
             data = formats.photo(data)
             ext = "pdf"
@@ -566,7 +570,10 @@ def convert_job(d, o, job):
                 times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
                 unreadable_count = sum(body.startswith("> ⚠ Страница PDF ") for _, body in parts)
-                text = engine.assemble(parts, provenance=(o["mode"] in ("ai", "islam") and fmt == "md"))
+                provenance = o["mode"] in ("ai", "islam") and fmt == "md"
+                if provenance:
+                    parts, margin_repairs = continuity.clean_parts(parts)
+                text = engine.assemble(parts, provenance=provenance)
                 if progress.total and time.monotonic() - progress.started > 5:
                     stage("Страницы обработаны. Формирую файл…")
             else:
@@ -632,7 +639,10 @@ def convert_job(d, o, job):
             start_format = time.monotonic()
             if o["mode"] in ("ai", "islam") and fmt == "md" and op in ("book", "preview"):
                 text, summary = study.prepare(text)
+                text, page_joins = continuity.merge_boundaries(text)
                 note += " " + summary
+                if margin_repairs or page_joins:
+                    note += f" Убрано повторяющихся строк на полях — {margin_repairs}; соединено переходов между страницами — {page_joins}."
                 if issues:
                     text += "\n\n---\n\n## Служебный отчёт о качестве PDF\n\n" + report + "\n"
             elif o["mode"] in ("original", "islam", "ai") and op in ("book", "preview"):
