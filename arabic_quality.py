@@ -1,7 +1,6 @@
 """Detect corrupt mixed-script Arabic without guessing a font's character map."""
 import re
 import unicodedata as ud
-from collections import Counter
 
 AR = re.compile(r"[\u0621-\u063a\u0641-\u064a\u066e-\u06d3\u06fa-\u06fc\u0750-\u077f\u08a0-\u08ff]")
 BAD = re.compile(r"[\ufffd-\uffff\ue000-\uf8ff□]")
@@ -49,7 +48,7 @@ def dominant(s):
 def numbers(s):
     # Preserve ordinary/Arabic-Indic verse and footnote digits, including
     # order of occurrences. Never use OCR to silently remove them.
-    return Counter("".join(str(ud.decimal(c)) for c in m[0])
+    return tuple("".join(str(ud.decimal(c)) for c in m[0])
                    for m in re.finditer(r"\d+", s))
 
 
