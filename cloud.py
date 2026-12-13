@@ -314,7 +314,7 @@ def worker(store, job):
                 doc = req["document"]
             progress = Progress(store, prefix)
             if info:
-                checkpoint = "backup/" + sha(uploads.binding(info["identity"], opts))
+                checkpoint = "backup/" + sha(uploads.binding(info["identity"], opts) + bot.engine.CONVERTER_REV)
 
                 def attach(tick):
                     tick.resume = store.get(checkpoint, binary=True)
