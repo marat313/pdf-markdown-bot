@@ -589,7 +589,9 @@ def process(
     return parts, stats, "\n".join(report), sources, issues
 
 
-def assemble(parts):
+def assemble(parts, provenance=False):
+    if provenance:
+        return "\n\n".join(f"<!-- PdfScan source page: {i + 1} -->\n\n{body.strip()}" for i, body in parts) + "\n"
     previous = -2
     blocks = []
     for i, body in parts:
