@@ -30,7 +30,8 @@ def edge_entries(body):
 
 
 def edge_key(s):
-    if not plain(s) or not 4 <= len(s) <= 100:
+    if (not plain(s) or not 4 <= len(s) <= 80 or len(s.split()) > 8
+            or re.search(r"[.!?;:»”]", s)) :
         return ""
     return re.sub(r"\s+", " ", s.casefold()).strip()
 
@@ -82,7 +83,7 @@ def clean_parts(parts):
                     drop.add(j)
             elif (side, edge_key(s)) in valid_titles:
                 drop.add(j)
-        # Keep every removal auditable and never empty a page.
+        # Never empty a page; page coordinates remain available for source review.
         if len([j for j,x in enumerate(lines) if x.strip() and j not in drop]) < 3:
             drop.clear()
         removed += len(drop)
@@ -141,10 +142,14 @@ def merge_boundaries(text):
         if (n == prev+1 and plain(left) and plain(right)
                 and len(left.split()) >= 4 and len(left) >= 24
                 and right[0].islower() and right[0].isalpha()
-                and re.search(r"[^\W\d_]$|[,;]$", left)
+                and re.search(r"[^\W\d_]$|[,;\-\u00ad]$", left)
                 and not re.search(r"[:.!?…»”)]$", left)
                 and not re.match(r"\d", right)):
-            output = output.rstrip() + f" <!-- PdfScan source page: {n} --> " + nxt.lstrip()
+            marker = f"<!-- PdfScan source page: {n} -->"
+            if left.endswith(("-", "\u00ad")):
+                output = output.rstrip().removesuffix("\u00ad") + marker + nxt.lstrip()
+            else:
+                output = output.rstrip() + " " + marker + " " + nxt.lstrip()
             count += 1
         else:
             output += f"<!-- PdfScan source page: {n} -->" + nxt
