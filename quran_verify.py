@@ -84,3 +84,21 @@ def reference_note(n, start, end, quote, verses, partial=False):
                  if partial else "Полный аят для сверки; исходная цитата не подтверждена")
     return (f"\n\n> **{label} — [{n}:{start}](https://tanzil.net/#{n}:{start}) (Tanzil, Uthmani):**"
             f"\n>\n> {found}\n\n")
+
+
+def range_note(n, start, end, quote, verses, explicit=False):
+    """Short, explicit range only. Longer ranges stay in the appendix.
+
+    Do not represent a full reference range as the author's quotation.
+    """
+    if not explicit or not 1 <= end-start <= 2 or len(verses) != end-start+1:
+        return ""
+    full = " ".join(verses)
+    if matched_excerpt(quote, full)[0] == full:
+        label = "Эталон диапазона; буквенное совпадение подтверждено"
+    else:
+        label = "Полный диапазон для сверки; границы исходной цитаты не подтверждены"
+    lines = [f"> **{label} — [{n}:{start}–{end}](https://tanzil.net/#{n}:{start}) (Tanzil, Uthmani):**"]
+    for i, verse in enumerate(verses,start):
+        lines.extend((">",f"> **{n}:{i}** {verse}"))
+    return "\n\n" + "\n".join(lines) + "\n\n"
