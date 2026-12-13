@@ -108,3 +108,50 @@ def remove_margins(text, repeated):
             if (side, key) in repeated:
                 remove.add(i)
     return "\n".join(line for i, line in enumerate(lines) if i not in remove).strip()
+
+
+def format_headings(text, xml):
+    """Infer headings by relative line height and exact text correspondence.
+
+    Poppler's line boxes are a font-size proxy. Only promote an isolated
+    complete line already present verbatim in the extracted text. No content
+    is removed, reordered, or interpreted as a heading by language alone.
+    """
+    from xml.etree import ElementTree as ET
+    from statistics import median
+    root = ET.fromstring(xml)
+    rows = []
+    for page in root.findall(".//{*}page"):
+        height = float(page.attrib["height"])
+        for line in page.findall(".//{*}line"):
+            y0, y1 = float(line.attrib["yMin"]), float(line.attrib["yMax"])
+            value = " ".join("".join(w.itertext()) for w in line.findall("{*}word"))
+            value = normalize(value).strip()
+            if value and y1 > y0 and y0 > .08 * height and y1 < .92 * height:
+                rows.append((value, y0, y1))
+    heights = [y1-y0 for value, y0, y1 in rows if len(value) >= 45 and not AR.search(value)]
+    if len(heights) < 4:
+        return text
+    typical = median(heights)
+    counts = Counter(re.sub(r"\s+", " ", x.strip()) for x in text.splitlines())
+    heads = set()
+    for value, y0, y1 in rows:
+        key = re.sub(r"\s+", " ", value)
+        if (counts[key] == 1 and 4 <= len(key) <= 95 and len(key.split()) <= 14
+                and not AR.search(key) and not re.search(r"[.!?;]$", key)
+                and not re.fullmatch(r"[\d\W]+", key)
+                and y1-y0 >= 1.28 * typical):
+            # Reject lines sharing a vertical band with another text cell:
+            # likely a table/column or a numbered margin label.
+            if any(other != value and min(y1,b)-max(y0,a) > .5*min(y1-y0,b-a)
+                   for other,a,b in rows):
+                continue
+            heads.add(key)
+    out = []
+    for line in text.splitlines():
+        key = re.sub(r"\s+", " ", line.strip())
+        if key in heads and not line.startswith(("#", "|", ">")):
+            out.extend(("", "## " + line.strip(), ""))
+        else:
+            out.append(line)
+    return "\n".join(out).strip()
