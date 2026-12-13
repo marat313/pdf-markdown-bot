@@ -309,8 +309,13 @@ def prepare(text):
         tail = re.match(r"[ \t.,;:»”)]*(?=\n|$)", body[prev_end:])
         if tail is not None:
             prefix = body[max(0, m.start() - 150):m.start()]
+            key = f"{n}:{start}" + (f"–{end}" if start != end else "")
+            # Plain numeric references can belong to another book. Require
+            # an explicit Quran citation or corroborating Arabic text.
+            explicit = bool(m[4]) or checkrefs.number_references(prefix).rstrip().endswith(f"[{key}]")
+            corroborated = start == end and quran_verify.excerpt(quote, verses[0]) is not None
             partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
-            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial)
+            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial) if explicit or corroborated else ""
             if annotation:
                 result.extend((tail[0], annotation))
                 prev_end += len(tail[0])
