@@ -1,0 +1,29 @@
+name: Cloud Run diagnostics (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [performance-audit]
+    paths: ['ops/diagnostics-request.txt']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  diagnostics:
+    if: github.ref == 'refs/heads/performance-audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.PDFSCAN_WIF_PROVIDER }}
+          service_account: ${{ vars.PDFSCAN_DIAGNOSTICS_SA }}
+          project_id: ${{ vars.PDFSCAN_PROJECT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Read configuration and recent timings
+        env:
+          PROJECT: ${{ vars.PDFSCAN_PROJECT }}
+        run: |
+          set -euo pipefail
+          gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region=us-central1 --format='yaml(spec.template.spec.template.spec.containers[0].resources,spec.template.spec.template.spec.containers[0].image,spec.template.spec.parallelism,spec.template.spec.taskCount)'
+          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region=us-central1 --limit=5
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="pdfscan-worker" AND (textPayload:"PDF timing stage=" OR textPayload:"PDF error" OR textPayload:"Done" OR textPayload:"progress")' --project="$PROJECT" --freshness=24h --limit=50 --format='table(timestamp,textPayload)'
