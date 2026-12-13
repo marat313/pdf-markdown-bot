@@ -8,6 +8,7 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 import checkrefs
 import reading
+import hadith_refs
 
 REF = re.compile(
     r"(?<![!\w])[\[(](\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?[\])](?!\()|(?:Коран|Qur[’']?an|قرآن)\s+(\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?",
@@ -158,8 +159,10 @@ def unmatched(quote, verses, start):
 def prepare(text):
     if MARKER in text.splitlines():
         return text, "Сверка уже включена."
+    # Preserve the extracted author text. Old word substitutions and fuzzy
+    # duplicate removal are not safe for primary religious source material.
     variants = []
-    body = checkrefs.number_references(cleanup(text, variants))
+    body = checkrefs.number_references(text.strip())
     try:
         db, _ = checkrefs.database()
     except (OSError, ValueError, ParseError):
@@ -220,6 +223,7 @@ def prepare(text):
         label = f"{n}:{start}" + (f"–{end}" if start != end else "")
         appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
     result.append(body[prev_end:])
+    hadith_report, hadith_count = hadith_refs.appendix(body)
     notes = []
     if not db:
         notes.append("База Tanzil недоступна. Сверка не выполнена.")
@@ -230,7 +234,7 @@ def prepare(text):
         notes.append(
             f"Строк с признаками ошибок арабского распознавания — {suspicious}."
         )
-    if appendix or notes or variants:
+    if appendix or notes or variants or hadith_report:
         result.extend(
             [
                 "\n\n---\n\n",
@@ -240,6 +244,8 @@ def prepare(text):
                 "\n\n".join(notes),
             ]
         )
+    if hadith_report:
+        result.append("\n\n" + hadith_report + "\n")
     if variants:
         result.append("\n\n### Возможные дубли распознавания\n")
         for i, variant in enumerate(variants, 1):
@@ -264,6 +270,6 @@ def prepare(text):
             )
     return (
         "".join(result).rstrip() + "\n",
-        f"Сверено ссылок — {serial}. Расхождений — {counts['требуется сверка']}. Без цитаты рядом — {counts['нет привязанного арабского фрагмента']}. "
+        f"Ссылок на аяты для сверки — {serial}. Расхождений — {counts['требуется сверка']}. Без цитаты рядом — {counts['нет привязанного арабского фрагмента']}. Возможных ссылок на хадисы — {hadith_count} (не сверены). "
         + " ".join(notes),
     )
