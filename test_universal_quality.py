@@ -11,8 +11,8 @@ import hadith_refs
 class UniversalQuality(unittest.TestCase):
     def test_exact_vocalized_excerpt(self):
         verse = "إِنَّ اللَّهَ غَفُورٌ رَحِيمٌ"
-        quote = "الله غفور"
-        self.assertEqual(quran_verify.excerpt(quote, verse), "اللَّهَ غَفُورٌ")
+        quote = "إن الله غفور"
+        self.assertEqual(quran_verify.excerpt(quote, verse), "إِنَّ اللَّهَ غَفُورٌ")
         self.assertIn("границы сверены", quran_verify.reference_note(4, 23, 23, quote, [verse]))
         self.assertNotIn("رَحِيمٌ", quran_verify.reference_note(4, 23, 23, quote, [verse]))
         self.assertIsNone(quran_verify.excerpt("غفور الله", verse))
@@ -28,7 +28,7 @@ class UniversalQuality(unittest.TestCase):
         verse = "إِنَّ اللَّهَ غَفُورٌ رَحِيمٌ"
         # Test fixture only: artificial reference database; no claim about verse identity.
         db = {(4, 23): verse}
-        original = "الله غفور\n\n(Нисо сураси, 23-оятдан)"
+        original = "إن الله غفور\n\n(Нисо сураси, 23-оятдан)"
         with patch.object(checkrefs, "database", return_value=(db, {"нисо":4})), \
              patch("study.checkrefs.number_references", return_value=original + " [4:23]"):
             text, _ = study.prepare(original)
