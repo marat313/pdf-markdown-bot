@@ -46,6 +46,16 @@ def candidates(text):
     return [(collection, n, printed) for (collection, n), (printed, _) in found.items()]
 
 
+def ordered_names(span):
+    """Collection order follows the printed attribution, not dictionary order."""
+    found = []
+    for name, alias in ALIASES.items():
+        match = re.search(r"(?<!\w)" + alias + r"(?!\w)", span, re.I)
+        if match:
+            found.append((match.start(), name))
+    return tuple(name for _, name in sorted(found))
+
+
 def unnumbered(text):
     plain = re.sub(r"[*_]", "", text)
     # Require explicit transmission language or a citation in parentheses.
@@ -56,8 +66,7 @@ def unnumbered(text):
         span = " ".join(m[0].split())
         if not cue.search(span):
             continue
-        names = tuple(name for name, alias in ALIASES.items()
-                      if re.search(r"(?<!\w)" + alias + r"(?!\w)", span, re.I))
+        names = ordered_names(span)
         if names:
             out.setdefault(span, names)
         if len(out) >= 500:
@@ -87,8 +96,7 @@ def occurrences(text):
             span = " ".join(m[0].split())
             if not cue.search(span):
                 continue
-            names = tuple(name for name, alias in ALIASES.items()
-                          if re.search(r"(?<!\w)" + alias + r"(?!\w)", span, re.I))
+            names = ordered_names(span)
             if names:
                 found.append((m.start(), page, span, names, None))
         out.extend(sorted(found))
