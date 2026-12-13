@@ -1,12 +1,13 @@
 import os, re, subprocess, hashlib, time
 import reading
 import adaptive
+import reserve_policy
 import pymupdf as pdf
 import pymupdf4llm as md
 
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER = os.getenv("OWNER_ID", "").strip()
-CONVERTER_REV = b"adaptive-v2"
+CONVERTER_REV = b"adaptive-v3"
 
 
 class InputError(Exception):
@@ -423,11 +424,7 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
                         alt
                         and raw
                         and mode != "ocr"
-                        and not BAD.search(raw)
-                        and (
-                            confidence < 60
-                            or (ARABIC.search(raw) and not ARABIC.search(alt))
-                        )
+                        and not reserve_policy.prefer_ocr(raw, alt, confidence)
                     ):
                         flags.append("сохранён исходный текст · сверить OCR")
                     elif alt:
