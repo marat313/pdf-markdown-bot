@@ -4,7 +4,8 @@ Physical page comments are retained for audit. Word content is not guessed.
 """
 import re
 import math
-from collections import Counter
+from collections import Counter, defaultdict
+from bisect import bisect_left, bisect_right
 
 MARK = r"<!-- PdfScan source page: (\d+) -->"
 AR = re.compile(r"[\u0600-\u06ff\ufb50-\ufdff\ufe70-\ufefc]")
@@ -31,7 +32,7 @@ def edge_entries(body):
 
 def edge_key(s):
     if (not plain(s) or not 4 <= len(s) <= 80 or len(s.split()) > 8
-            or re.search(r"[.!?;:»”]", s)) :
+            or re.search(r"[!?;:»”]|(?<!\.)\.(?!\.)", s.removesuffix("…"))) :
         return ""
     return re.sub(r"\s+", " ", s.casefold()).strip()
 
@@ -44,6 +45,7 @@ def clean_parts(parts):
     """
     offsets = Counter()
     titles = Counter()
+    local = defaultdict(list)
     for i, body in parts:
         seen_offsets, seen_titles = set(), set()
         for side, _, s in edge_entries(body):
@@ -60,9 +62,25 @@ def clean_parts(parts):
                 seen_titles.add((side, key))
         offsets.update(seen_offsets)
         titles.update(seen_titles)
+        # A running chapter title may alternate with the book title.
+        # Learn local repeats only at the first/last nonempty line.
+        entries = edge_entries(body)
+        for side in ("top", "bottom"):
+            group = [s for edge, _, s in entries if edge == side]
+            if not group:
+                continue
+            value = group[0] if side == "top" else group[-1]
+            if k := edge_key(value):
+                local[side, k].append(i)
+    for indices in local.values():
+        indices.sort()
     threshold = max(4, math.ceil(len(parts)*.18))
     valid_offsets = {k for k, n in offsets.items() if n >= threshold}
     valid_titles = {k for k, n in titles.items() if n >= threshold}
+    def local_repeat(side, key, page):
+        indices = local.get((side, key), ())
+        return (page in indices and bisect_right(indices, page+12) - bisect_left(indices, page-12) >= 3)
+
     removed = 0
     out = []
     for i, body in parts:
@@ -81,7 +99,7 @@ def clean_parts(parts):
                 if ((side, edge_key(value)) in valid_titles and
                     (side, int(combined[1] or combined[4])-(i+1)) in valid_offsets):
                     drop.add(j)
-            elif (side, edge_key(s)) in valid_titles:
+            elif (side, edge_key(s)) in valid_titles or local_repeat(side, edge_key(s), i):
                 drop.add(j)
         # Never empty a page; page coordinates remain available for source review.
         if len([j for j,x in enumerate(lines) if x.strip() and j not in drop]) < 3:
@@ -89,7 +107,7 @@ def clean_parts(parts):
         removed += len(drop)
         body = "\n".join(x for j,x in enumerate(lines) if j not in drop)
         body, joined = join_single_words(body)
-        out.append((i, body.strip()))
+        out.append((i, normalize_prose_spaces(body).strip()))
     return out, removed
 
 
@@ -155,3 +173,21 @@ def merge_boundaries(text):
             output += f"<!-- PdfScan source page: {n} -->" + nxt
         prev = n
     return output + sep + appendix, count
+
+
+def normalize_prose_spaces(body):
+    """Collapse layout justification spaces, not Markdown tables or Arabic."""
+    out = []
+    fenced = False
+    for line in body.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("~~~", "\x60\x60\x60")):
+            fenced = not fenced
+        if (not fenced and len(stripped) >= 12 and not AR.search(line)
+                and LET.search(line) and not stripped.startswith(("#", "|", ">", "<!--"))
+                and not line.startswith(("    ", "\t")) and "|" not in line
+                and not re.search(r"https?://|\]\(", line)):
+            # Leave leading indentation and Markdown's trailing hard-break alone.
+            line = re.sub(r"(?<=\S)[ \t\u00a0]{2,}(?=\S)", " ", line)
+        out.append(line)
+    return "\n".join(out)
