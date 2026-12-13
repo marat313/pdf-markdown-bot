@@ -6,6 +6,7 @@ import pymupdf4llm as md
 
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER = os.getenv("OWNER_ID", "").strip()
+CONVERTER_REV = b"adaptive-v1"
 
 
 class InputError(Exception):
@@ -590,7 +591,7 @@ def process(
 
 
 def assemble(parts, provenance=False):
-    if provenance:
+    if provenance and any(body.strip() for _, body in parts):
         return "\n\n".join(f"<!-- PdfScan source page: {i + 1} -->\n\n{body.strip()}" for i, body in parts) + "\n"
     previous = -2
     blocks = []
