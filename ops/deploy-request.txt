@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-retry after owner cancelled delayed execution; single-platform image
+fix unreadable final page; preserve checkpoint and explicitly mark missing text
