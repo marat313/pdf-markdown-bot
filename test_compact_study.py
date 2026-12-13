@@ -65,3 +65,13 @@ class CompactStudy(unittest.TestCase):
         self.assertEqual(report.count("стр. PDF 8"), 2)
         self.assertIn("darimi", report)
         self.assertIn("hakim", report)
+
+    def test_heading_requires_unique_same_page_match(self):
+        verse = "إِنَّ اللَّهَ يَأْمُرُ بِالْعَدْلِ وَالْإِحْسَانِ"
+        source = "## 90-oyat\n\n" + verse + "\n\nA translation."
+        result = citations.heading_labels(source, {(16,90):verse})
+        self.assertIn(verse + " [16:90]", result)
+        self.assertEqual(citations.heading_labels(result, {(16,90):verse}), result)
+        self.assertEqual(citations.heading_labels(source, {(16,90):verse,(4,90):verse}), source)
+        source = "90-oyat\n\n<!-- PdfScan source page: 8 -->\n\n" + verse
+        self.assertEqual(citations.heading_labels(source, {(16,90):verse}), source)
