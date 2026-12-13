@@ -602,7 +602,12 @@ def convert_job(d, o, job):
                 counts["pages"] += len(parts)
                 if o.get("ai_check") is True and fmt=="md" and o["mode"] in ("ai","islam"):
                     ai_started=time.monotonic()
-                    parts,ai_report=aicheck.review(parts,issues,source,data,getattr(job,"ai_reserve",None),check,stage)
+                    try:
+                        parts,ai_report=aicheck.review(parts,issues,source,data,getattr(job,"ai_reserve",None),check,stage)
+                    except Cancelled:
+                        raise
+                    except Exception:
+                        ai_report="ИИ-проверка прервана; исходный локальный результат сохранён."
                     times["Выборочная ИИ-проверка"]=time.monotonic()-ai_started
                 unreadable_count = sum(body.startswith("> ⚠ Страница PDF ") for _, body in parts)
                 provenance = o["mode"] in ("ai", "islam") and fmt == "md"
