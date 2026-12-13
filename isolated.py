@@ -139,7 +139,7 @@ def convert(path, data, options, tick, check, stage):
         original = path
         saved = folder / "checkpoint"
         backends = ["read", "safe", "poppler"]
-        if os.getenv("PDFSCAN_WORKERS") == "2":
+        if worker_count() > 1:
             backends.insert(2, "serial")
         for backend in backends:
             check()
