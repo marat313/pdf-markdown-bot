@@ -43,6 +43,8 @@ def edge_key(row, rect):
         key = "#"
     else:
         key = re.sub(r"\s+", " ", text.casefold()).strip()
+        # Running titles may contain a changing printed page number.
+        key = re.sub(r"(^\d{1,5}\s+|\s+\d{1,5}$)", " # ", key).strip()
         if len(key) < 3:
             return None
     return side, key
