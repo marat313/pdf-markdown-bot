@@ -26,5 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region=us-central1 --format='yaml(spec.template.spec.template.spec.containers[0].resources,spec.template.spec.template.spec.containers[0].image,spec.template.spec.parallelism,spec.template.spec.taskCount)'
+          gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region=us-central1 --format=json | python -c 'import json,sys; d=json.load(sys.stdin)["spec"]["template"]["spec"]["template"]["spec"]; print("serviceAccount:",d.get("serviceAccountName")); print("workers:",next((e.get("value") for e in d["containers"][0].get("env",[]) if e["name"]=="PDFSCAN_WORKERS"),"unset"))'
           gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region=us-central1 --limit=5
           gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="pdfscan-worker" AND (textPayload:"PDF timing stage=" OR textPayload:"PDF error" OR textPayload:"Done" OR textPayload:"progress")' --project="$PROJECT" --freshness=24h --limit=50 --format='table(timestamp,textPayload)'
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="pdfscan-worker" AND (severity>=ERROR OR textPayload:"Traceback" OR textPayload:"BrokenProcessPool" OR textPayload:"Memory" OR textPayload:"exit")' --project="$PROJECT" --freshness=24h --limit=80 --format='table(timestamp, severity, textPayload)'
