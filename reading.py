@@ -247,8 +247,20 @@ def reconstruct(page, recognize, warnings, force=False):
                 warnings.append("арабский OCR · сверить")
             else:
                 warnings.append("фрагмент без уверенного распознавания")
-                if k == "image" and not re.search("[�\ue000-\uf8ff]", s):
+                if k == "image" and s.strip():
                     result.append(s)
+                elif k == "raster":
+                    other = ""
+                    try:
+                        if not clip.is_empty:
+                            other = recognize(page, clip, "rus+eng+uzb+ara", "6")
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                        pass
+                    if len(re.findall(r"[^\W\d_]", other)) >= 8 and len(other.split()) >= 2 and noise(other) < 5:
+                        result.append(space(other))
+                        warnings.append("OCR изображения · сверить")
+                    else:
+                        result.append(f"> Изображение на стр. PDF {page.number + 1}: текст не распознан уверенно. Сверить с оригиналом.")
         elif k == "head":
             result.append("## " + s)
         else:
