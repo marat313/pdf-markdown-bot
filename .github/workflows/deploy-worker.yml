@@ -1,0 +1,52 @@
+name: Deploy existing PdfScan worker
+on:
+  push:
+    branches: [performance-audit]
+    paths: ['ops/deploy-request.txt']
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: pdfscan-worker-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/performance-audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT: optical-metric-517623-u5
+      REGION: us-central1
+      IMAGE_BASE: us-central1-docker.pkg.dev/optical-metric-517623-u5/cloud-run-source-deploy/pdf-markdown-bot/pdfscan-web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate explicit deployment request
+        run: |
+          set -euo pipefail
+          grep -Fxq "deploy-4cpu-8Gi" ops/deploy-request.txt
+      - name: Build and verify
+        run: |
+          docker build --platform linux/amd64 -t pdfscan-test .
+          docker run --rm -e OWNER_ID=42 -e BOT_TOKEN=test pdfscan-test python -m unittest -v
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: projects/193340646286/locations/global/workloadIdentityPools/pdfscan-github-deploy/providers/github
+          service_account: pdfscan-deploy@optical-metric-517623-u5.iam.gserviceaccount.com
+          project_id: optical-metric-517623-u5
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Update only conversion job
+        run: |
+          set -euo pipefail
+          OLD=$(gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format='value(spec.template.spec.template.spec.containers[0].image)')
+          [[ "$OLD" == "$IMAGE_BASE"@* || "$OLD" == "$IMAGE_BASE":* ]]
+          echo "Previous image: $OLD"
+          gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format='yaml(spec.template.spec.template.spec.containers[0].resources)'
+          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region="$REGION" --format=json | python -c 'import json,sys; rows=json.load(sys.stdin); active=[r["metadata"]["name"] for r in rows if not r.get("status",{}).get("completionTime")]; print("Unfinished executions:",active); sys.exit(bool(active))'
+          IMAGE="$IMAGE_BASE:perf-$GITHUB_SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker tag pdfscan-test "$IMAGE"
+          docker push "$IMAGE"
+          gcloud run jobs update pdfscan-worker --project="$PROJECT" --region="$REGION" --image="$IMAGE" --cpu=4 --memory=8Gi --update-env-vars=PDFSCAN_WORKERS=4
+          gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format='yaml(spec.template.spec.template.spec.containers[0].image,spec.template.spec.template.spec.containers[0].resources)'
