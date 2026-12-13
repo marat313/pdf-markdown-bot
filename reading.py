@@ -225,7 +225,7 @@ def reconstruct(page, recognize, warnings, force=False):
                 if trace is None:
                     trace = page.get_texttrace()
                 value = glyphs.decode(trace, box)
-                if value:
+                if value and (not arabic_quality.corrupt(s) or arabic_quality.suitable(s, value)):
                     result.append(space(value))
                     continue
             clip = (box * page.rotation_matrix + (-3, -2, 3, 2)) & page.rect
