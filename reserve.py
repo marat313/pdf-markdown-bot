@@ -13,6 +13,7 @@ import engine
 import vision
 import reserve_policy
 import raster_regions
+import arabic_quality
 
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, RuntimeError)
 
@@ -61,20 +62,26 @@ def read(path, i, opt, illustrated):
         with Image.open(io.BytesIO(image)) as im:
             if im.getextrema() == (255, 255) and not raw:
                 return "", False, ["пустая страница"]
-            if raw and len(raw) >= 100 and illustrated and opt["mode"] not in ("ocr", "fast"):
+            damaged = any(arabic_quality.corrupt(line) for line in raw.splitlines())
+            if raw and len(raw) >= 100 and (illustrated or damaged) and opt["mode"] not in ("ocr", "fast"):
                 try:
                     xml = raster_regions.layout(path, i+1)
-                    regional, recovered, attempted = raster_regions.recover(
-                        raw, im, xml, vision.read
-                    )
+                    regional, recovered, attempted = raster_regions.recover_corrupt(raw, im, xml, vision.read) if damaged else (raw, 0, 0)
                     if recovered:
-                        flags.append(f"арабский OCR отдельных изображений — {recovered}; сверить")
+                        flags.append(f"локальный OCR повреждённой арабской кодировки — {recovered}; сверить")
                     if attempted > recovered:
+                        flags.append("не все повреждённые арабские строки восстановлены")
+                    regional, images_read, attempted = raster_regions.recover(regional, im, xml, vision.read) if illustrated else (regional, 0, 0)
+                    recovered += images_read
+                    if images_read:
+                        flags.append(f"арабский OCR отдельных изображений — {images_read}; сверить")
+                    if attempted > images_read:
                         flags.append("не все изображения распознаны уверенно")
-                    if not bad:
+                    if not bad or recovered:
                         # Keep valid prose, even when a raster fragment cannot
                         # be placed. Do not OCR the entire digital page again.
-                        flags.append("сверить изображения с оригиналом")
+                        if illustrated:
+                            flags.append("сверить изображения с оригиналом")
                         return engine.reflow(regional, set())[0], bool(recovered), flags
                 except (*ERRORS, ParseError, KeyError, TypeError):
                     flags.append("анализ изображений недоступен")
