@@ -41,13 +41,38 @@ def excerpt(quote, verse):
     return verse[start:end]
 
 
+def matched_excerpt(quote, verse):
+    """Literal comparison; repair only a proven reversal of word order."""
+    found = excerpt(quote, verse)
+    if found:
+        return found, "literal"
+    normalized = ud.normalize("NFKC", quote).strip()
+    if not normalized or any(c.isalpha() and not ("\u0600" <= c <= "\u08ff") for c in normalized):
+        return None, ""
+    if re.search(r"\d|[�\ue000-\uf8ff]", normalized):
+        return None, ""
+    words = normalized.split()
+    if len(words) < 4 or len(key(normalized)) < 16:
+        return None, ""
+    # Only reverse whole words or whole lines. Never permute letters or
+    # perform fuzzy substitution. The result must match one canonical span.
+    readings = [" ".join(reversed(words))]
+    lines = normalized.splitlines()
+    if len(lines) > 1:
+        readings.append(" ".join(reversed(lines)))
+    matches = {v for r in readings if (v := excerpt(r, verse))}
+    return (matches.pop(), "rtl") if len(matches) == 1 else (None, "")
+
+
 def reference_note(n, start, end, quote, verses, partial=False):
     """Return a clearly marked annotation; never claim an uncertain match."""
     if start != end:
         return ""
     verse = verses[0]
-    found = excerpt(quote, verse)
-    if found and found == verse and not partial:
+    found, method = matched_excerpt(quote, verse)
+    if method == "rtl":
+        label = "Эталон совпавшего фрагмента; подтверждён обратный порядок слов или строк"
+    elif found and found == verse and not partial:
         if ud.normalize("NFC", quote).strip() == ud.normalize("NFC", verse).strip():
             return ""
         label = "Эталон полного аята; буквы совпадают после нормализации"
