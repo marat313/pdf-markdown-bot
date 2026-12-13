@@ -10,6 +10,7 @@ import checkrefs
 import reading
 import hadith_refs
 import quran_verify
+import citations
 
 REF = re.compile(
     r"(?<![!\w])[\[(](\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?[\])](?!\()|(?:Коран|Qur[’']?an|قرآن)\s+(\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?",
@@ -133,7 +134,7 @@ def quote_candidates(before):
     """Separate nearby Arabic passages; do not merge distant quotes or translations."""
     blocks = []
     current = []
-    for line in reversed(ud.normalize("NFKC", before).splitlines()):
+    for line in reversed(before.splitlines()):
         line = line.strip()
         if line.startswith("#"):
             break
@@ -142,7 +143,7 @@ def quote_candidates(before):
                 blocks.append(" ".join(reversed(current)))
                 current = []
             continue
-        n = len(AR.findall(line))
+        n = len(AR.findall(ud.normalize("NFKC", line)))
         other = len(CYR.findall(line)) + len(LAT.findall(line))
         if n >= 3 and n >= max(3, other * 2):
             current.append(line)
@@ -255,9 +256,9 @@ def prepare(text):
     variants = []
     body = checkrefs.number_references(text.strip())
     try:
-        db, _ = checkrefs.database()
+        db, names = checkrefs.database()
     except (OSError, ValueError, ParseError):
-        db = {}
+        db, names = {}, {}
     appendix = {}
     counts = Counter()
     result = []
@@ -312,7 +313,7 @@ def prepare(text):
             key = f"{n}:{start}" + (f"–{end}" if start != end else "")
             # Plain numeric references can belong to another book. Require
             # an explicit Quran citation or corroborating Arabic text.
-            explicit = bool(m[4]) or checkrefs.number_references(prefix).rstrip().endswith(f"[{key}]")
+            explicit = bool(m[4]) or citations.label(prefix, names, checkrefs.LIMITS).rstrip().endswith(f"[{key}]")
             corroborated = start == end and quran_verify.excerpt(quote, verses[0]) is not None
             partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
             annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial) if explicit or corroborated else ""
