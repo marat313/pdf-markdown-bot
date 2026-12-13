@@ -6,7 +6,7 @@ import pymupdf4llm as md
 
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER = os.getenv("OWNER_ID", "").strip()
-CONVERTER_REV = b"adaptive-v1"
+CONVERTER_REV = b"adaptive-v2"
 
 
 class InputError(Exception):
