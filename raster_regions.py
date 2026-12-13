@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 import unicodedata as ud
 from PIL import ImageOps
 import reserve_policy
+import arabic_quality
 
 AR = re.compile(r"[\u0621-\u064a\u0750-\u077f\u08a0-\u08ff]")
 
@@ -129,3 +130,51 @@ def recover(raw, image, xml, recognize):
     for index,value in sorted(inserts,key=lambda x:x[0],reverse=True):
         lines[index:index] = ["",value,""]
     return "\n".join(lines), len(inserts), attempted
+
+
+def recover_corrupt(raw, image, xml, recognize):
+    """Retry damaged digital Arabic using the coordinates of that text line.
+
+    Do not substitute text if geometry is ambiguous or if OCR loses a number.
+    No whole-page reconstruction is performed here.
+    """
+    root = ET.fromstring(xml)
+    page = root.find(".//page")
+    if page is None:
+        return raw, 0, 0
+    w, h = float(page.attrib["width"]), float(page.attrib["height"])
+    if w <= 0 or h <= 0 or abs((image.width/image.height)/(w/h)-1) > .04:
+        return raw, 0, 0
+    lines = raw.splitlines()
+    keys = [normalized(x) for x in lines]
+    nodes = [(rect(n), normalized("".join(n.itertext()))) for n in page.findall("text")]
+    repaired = attempted = 0
+    for box, source in nodes:
+        if not arabic_quality.dominant(source) or not arabic_quality.corrupt(source):
+            continue
+        if keys.count(source) != 1:
+            continue
+        x0,y0,x1,y1 = box
+        if x1 <= x0 or y1 <= y0:
+            continue
+        area = (x1-x0)*(y1-y0)
+        if any(other != box and overlap(box, other) > .15*area for other,_ in nodes):
+            continue
+        if attempted >= 12:
+            break
+        crop = image.crop((max(0,int(x0*image.width/w)-6),
+                           max(0,int(y0*image.height/h)-8),
+                           min(image.width,int(x1*image.width/w)+6),
+                           min(image.height,int(y1*image.height/h)+8)))
+        if crop.width < 40 or crop.height < 12:
+            continue
+        factor = min(3.0, max(1.0, 150.0/crop.height), 2800.0/crop.width)
+        if factor > 1:
+            crop = crop.resize((round(crop.width*factor),round(crop.height*factor)))
+        crop = ImageOps.autocontrast(crop.convert("L"),cutoff=.1)
+        attempted += 1
+        candidate, score = recognize(crop,"ara",7 if crop.height < crop.width*.16 else 6)
+        if score >= 65 and arabic_quality.suitable(source,candidate):
+            lines[keys.index(source)] = normalized(candidate)
+            repaired += 1
+    return "\n".join(lines), repaired, attempted
