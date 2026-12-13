@@ -32,6 +32,9 @@ def noise(text):
         + 3 * len(re.findall(r"(?:^|\s)[\u064b-\u0652]", text))
         + len(re.findall(r"(?<!\S)[ء-ي](?!\S)", text)) // 3
         + len(re.findall(r"[\u064b-\u0650]{2}", text))
+        + (4 * len(re.findall(r"(?<=[ء-ي])[0-9]+|[0-9]+(?=[ء-ي])", text))
+           + 2 * len(re.findall(r"(?<!\d)[0-9]{3,}(?!\d)", text))
+           if len(re.findall(r"[ء-ي]", text)) >= 8 else 0)
     )
 
 
@@ -47,7 +50,7 @@ def best_arabic(page, clip, recognize):
             continue
         score = noise(s) + len(re.findall("[A-Za-zА-Яа-я]", s))
         candidates.append((count - 5 * score, s))
-        if not score and count >= 6:
+        if not score and count >= 6 and not re.search(r"[0-9]{3,}", s):
             break
     return max(candidates, default=(0, ""), key=lambda pair: pair[0])[1]
 
