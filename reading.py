@@ -236,7 +236,10 @@ def reconstruct(page, recognize, warnings, force=False):
                 value = recover_number(trace, box, value)
             letters = len(re.findall("[ء-ي]", value))
             if k == "image" and arabic_quality.dominant(s) and arabic_quality.corrupt(s):
-                if arabic_quality.suitable(s, value):
+                # PDF presentation-form strings may carry visual-order digits.
+                # Compare against a number independently recovered from glyph coordinates.
+                checked_source = recover_number(trace, box, s, require_reference=False)
+                if arabic_quality.suitable(checked_source, value):
                     result.append(space(value))
                     warnings.append("локальный OCR повреждённой арабской кодировки · сверить")
                 else:
@@ -280,9 +283,9 @@ def reconstruct(page, recognize, warnings, force=False):
     return "\n\n".join(result)
 
 
-def recover_number(trace, box, value):
+def recover_number(trace, box, value, require_reference=True):
     """Prefer a unique, spatially ordered source number to a damaged OCR token."""
-    if not re.search(r"سورة|الآية|آية|آیه|[۝﴿﴾:]", value):
+    if require_reference and not re.search(r"سورة|الآية|آية|آیه|[۝﴿﴾:]", value):
         return value
     cells = []
     for span in trace:
