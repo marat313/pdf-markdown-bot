@@ -552,7 +552,12 @@ def process(
         tick(n + 1, len(indices))
     if len(parts) != len(indices):
         raise InputError("Неполный результат обработки PDF.")
+    unreadable = [i + 1 for i, body in parts if body.startswith("> ⚠ Страница PDF ")]
+    if unreadable and not any(body.strip() and not body.startswith("> ⚠ Страница PDF ") for _, body in parts):
+        raise InputError("Не удалось извлечь текст ни с одной страницы PDF.")
     stats = f"Страниц — {len(parts)} · OCR — {scans} · слов — {sum(len(s.split()) for _, s in parts)} · проверить — {len(issues)}."
+    if unreadable:
+        stats += f" ⚠ Без извлечённого текста — {len(unreadable)} стр.: " + ", ".join(map(str, unreadable[:20])) + ("…" if len(unreadable) > 20 else "") + "."
     report = [
         stats,
         f"Соединено строк — {joins}. Убрано строк на полях — {removed}.",
