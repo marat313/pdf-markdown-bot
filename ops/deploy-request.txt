@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.2 fix: verify visual-order Arabic numbers using glyph coordinates; preserve hadith source order; require complete regression pass
+adaptive-v3.3: source-preserving Arabic OCR alternatives, exact canonical lookup, scoped tafsir verse headings, inline references and document cleanup
