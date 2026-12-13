@@ -9,12 +9,23 @@ LANGS = "rus eng ara uzb uzb_cyrl kir kaz tur fas".split()
 
 
 def language(raw):
+    # Determine the dominant script, not the first Arabic quotation on a page.
+    ar = len(re.findall(r"[ء-ي]", raw))
+    cy = len(re.findall(r"[А-Яа-яЁёЎўҚқҒғҲҳ]", raw))
+    la = len(re.findall(r"[A-Za-z]", raw))
+    if ar > max(cy, la) * 1.5 and ar >= 3:
+        return "fas" if re.search(r"[پچگژ]", raw) else "ara"
+    if la >= cy and la >= ar and la >= 3:
+        if re.search(r"[og][ʻ’‘ʼ']", raw, re.I):
+            return "uzb"
+        if re.search(r"[ıİğş]", raw):
+            return "tur"
+        return "eng"
     for pattern, lang in [
         ("ў|ҳ", "uzb_cyrl"),
         ("ә|і|ұ", "kaz"),
         ("ң|ө|ү", "kir"),
         ("[پچگژ]", "fas"),
-        ("[ء-ي]", "ara"),
         ("қ|ғ", "uzb_cyrl"),
         ("[а-яё]", "rus"),
         ("[og][ʻ’‘ʼ']", "uzb"),
@@ -237,12 +248,17 @@ def read_page(im, lang, deep, search):
                 "ara": "ara+fas",
             }.get(guess, guess)
         )
+        if lang == "auto" and re.search(r"[ء-ي]", text) and "ara" not in second and "fas" not in second:
+            second += "+ara"
         try:
             prepared = prep(im, "ara" in second or "fas" in second)
             if deep:
                 prepared = level_lines(prepared)
             alt, conf = read(prepared, second, 6)
-            if alt and len(alt) >= 0.65 * len(text) and (conf > score or not text):
+            # Do not replace an Arabic-containing reading with an alternative
+            # that has lost all Arabic; confidence alone cannot detect that loss.
+            lost_arabic = len(re.findall(r"[ء-ي]", text)) >= 5 and not re.search(r"[ء-ي]", alt)
+            if alt and not lost_arabic and len(alt) >= 0.65 * len(text) and (conf > score or not text):
                 text, score = alt, conf
         except (subprocess.SubprocessError, ValueError):
             pass
