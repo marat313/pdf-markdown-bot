@@ -1,1 +1,1 @@
-Diagnostics trigger. Change this file only after the read-only identity is configured.
+Read-only diagnostic request: verify configured identity and inspect Cloud Run worker.
