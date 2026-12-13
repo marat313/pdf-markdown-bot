@@ -245,6 +245,9 @@ def reconstruct(page, recognize, warnings, force=False):
                 if arabic_quality.suitable(checked_source, value):
                     if arabic_quality.reference_repair(checked_source, value):
                         result.append(space(value))
+                    elif arabic_quality.literal_glyph_repair(s, value):
+                        result.append(space(value))
+                        warnings.append("восстановлены неизвестные глифы без изменения читаемых букв · сверить")
                     else:
                         result.append(arabic_quality.pack_candidate(s, space(value)))
                     warnings.append("локальный OCR повреждённой арабской кодировки · сверить")
