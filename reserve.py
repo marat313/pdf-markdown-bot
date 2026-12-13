@@ -12,6 +12,7 @@ from PIL import Image
 import engine
 import vision
 import reserve_policy
+import raster_regions
 
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, RuntimeError)
 
@@ -42,6 +43,8 @@ def read(path, i, opt, illustrated):
     except ERRORS:
         pass
     flags = []
+    regional = raw
+    recovered = 0
     bad = not raw or engine.suspect(raw)
     if not bad and not illustrated and opt["mode"] != "ocr":
         return engine.reflow(raw, set())[0], False, flags
@@ -58,6 +61,23 @@ def read(path, i, opt, illustrated):
         with Image.open(io.BytesIO(image)) as im:
             if im.getextrema() == (255, 255) and not raw:
                 return "", False, ["пустая страница"]
+            if raw and len(raw) >= 100 and illustrated and opt["mode"] not in ("ocr", "fast"):
+                try:
+                    xml = raster_regions.layout(path, i+1)
+                    regional, recovered, attempted = raster_regions.recover(
+                        raw, im, xml, vision.read
+                    )
+                    if recovered:
+                        flags.append(f"арабский OCR отдельных изображений — {recovered}; сверить")
+                    if attempted > recovered:
+                        flags.append("не все изображения распознаны уверенно")
+                    if not bad:
+                        # Keep valid prose, even when a raster fragment cannot
+                        # be placed. Do not OCR the entire digital page again.
+                        flags.append("сверить изображения с оригиналом")
+                        return engine.reflow(regional, set())[0], bool(recovered), flags
+                except (*ERRORS, ParseError, KeyError, TypeError):
+                    flags.append("анализ изображений недоступен")
             lang = "ara" if opt["mode"] == "ara" else opt["lang"]
             if lang == "auto" and len(raw) >= 60:
                 main = vision.language(raw)
@@ -75,7 +95,7 @@ def read(path, i, opt, illustrated):
     except ERRORS:
         flags.append("ошибка OCR")
     if raw:
-        return engine.reflow(raw, set())[0], False, flags
+        return engine.reflow(regional, set())[0], bool(recovered), flags
     # A single unreadable page must not discard the rest of the book.
     # Do not invent text or claim that this is a blank page.
     return (f"> ⚠ Страница PDF {page}: текст не извлечён. Сверить с оригиналом.",
