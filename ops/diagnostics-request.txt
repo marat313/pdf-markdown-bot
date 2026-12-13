@@ -1,1 +1,1 @@
-Read-only diagnostic request: inspect execution completion and terminal conditions blocking deployment.
+Read-only diagnostic request: inspect completed 61 MB book conversion and checkpoint recovery after latest deployment.
