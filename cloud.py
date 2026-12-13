@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from http.server import ThreadingHTTPServer
 
-import bot, uploads, tg_books
+import bot, uploads
 
 
 def sha(data):
@@ -282,46 +282,6 @@ def download(store, prefix, info, path):
         raise ValueError("Bad digest")
 
 
-def receive_book(doc, path, progress):
-    title = "📥 Получаю PDF из Telegram"
-    msg = bot.reply(title + "…")
-    indicator = bot.Progress(bot.OWNER, msg["message_id"])
-    last = time.monotonic()
-    progress["status"] = title
-
-    def report(done, size):
-        nonlocal last
-        if bot.stop.is_set():
-            raise tg_books.Cancelled()
-        if time.monotonic() - last >= 5:
-            last = time.monotonic()
-            text = f"{title} · {done * 100 // size}%"
-            progress["status"] = text
-            indicator.edit(text)
-
-    try:
-        digest, elapsed = tg_books.fetch(doc, bot.TOKEN, bot.OWNER, path, report)
-    except tg_books.Cancelled:
-        raise
-    except Exception as exc:
-        print("Telegram download", type(exc).__name__, flush=True)
-        reason = (
-            "Не настроен PDFSCAN_TG в pdfscan-worker."
-            if isinstance(exc, tg_books.NotConfigured)
-            else "Не удалось получить PDF из Telegram."
-        )
-        hint = (
-            " Используй /large."
-            if doc["file_size"] <= uploads.LIMIT
-            else " Попробуй отправить PDF ещё раз."
-        )
-        raise bot.InputError(reason + hint) from None
-    indicator.edit(f"PDF получен из Telegram за {elapsed:.1f} с.")
-    return uploads.Book(
-        path, doc["file_name"], {"elapsed": elapsed, "source": "Скачивание из Telegram"}
-    ), digest
-
-
 def worker(store, job):
     if not re.fullmatch("[a-f0-9]{32}", job):
         raise ValueError("Bad job")
@@ -337,27 +297,15 @@ def worker(store, job):
             state = dict(status="Остановлено", end="cancel")
             return
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "input.pdf"
-            progress = Progress(store, prefix)
-            identity = None
             if info:
-                identity = info["identity"]
-                started = time.monotonic()
+                path = Path(tmp) / "input.pdf"
                 download(store, prefix, info, path)
-                doc = uploads.Book(
-                    path,
-                    info["name"],
-                    {
-                        "elapsed": time.monotonic() - started,
-                        "source": "Сборка из хранилища",
-                    },
-                )
+                doc = uploads.Book(path, info["name"])
             else:
                 doc = req["document"]
-                if isinstance(doc, dict) and doc.get("message_id"):
-                    doc, identity = receive_book(doc, path, progress)
-            if identity:
-                checkpoint = "backup/" + sha(uploads.binding(identity, opts))
+            progress = Progress(store, prefix)
+            if info:
+                checkpoint = "backup/" + sha(uploads.binding(info["identity"], opts))
 
                 def attach(tick):
                     tick.resume = store.get(checkpoint, binary=True)
@@ -370,7 +318,7 @@ def worker(store, job):
 
                 progress.attach = attach
             bot.convert_job(doc, opts, progress)
-            if identity and (bot.counts["done"] or bot.stop.is_set()):
+            if info and (bot.counts["done"] or bot.stop.is_set()):
                 store.remove(checkpoint)
             if bot.counts["done"]:
                 state = dict(status="Готово · результат в Telegram", end="ok")
@@ -378,12 +326,6 @@ def worker(store, job):
                     store.put("previous", bot.last)
             elif bot.stop.is_set():
                 state = dict(status="Остановлено", end="cancel")
-    except tg_books.Cancelled:
-        state = dict(status="Остановлено", end="cancel")
-        bot.reply(state["status"])
-    except bot.InputError as exc:
-        state = dict(status=str(exc), end="error")
-        bot.reply(state["status"])
     except Exception as exc:
         print("Worker", type(exc).__name__)
         bot.reply("Ошибка задания Google Cloud. Проверь /status.")
