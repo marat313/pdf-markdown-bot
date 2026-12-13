@@ -9,6 +9,7 @@ from xml.etree.ElementTree import ParseError
 import checkrefs
 import reading
 import hadith_refs
+import quran_verify
 
 REF = re.compile(
     r"(?<![!\w])[\[(](\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?[\])](?!\()|(?:Коран|Qur[’']?an|قرآن)\s+(\d{1,3}):(\d{1,3})(?:[-–—](\d{1,3}))?",
@@ -119,8 +120,8 @@ def assess(quote, verses):
     full = " ".join(verses)
     if compact(quote) == compact(full):
         return "совпадает с огласовками без учёта пробелов"
-    q = checkrefs.letters(quote)
-    ref = checkrefs.letters(full)
+    q = quran_verify.key(quote)
+    ref = quran_verify.key(full)
     if q and q == ref:
         return "буквы совпадают, знаки или огласовки различаются"
     if len(q) >= 10 and q in ref:
@@ -132,7 +133,7 @@ def quote_candidates(before):
     """Separate nearby Arabic passages; do not merge distant quotes or translations."""
     blocks = []
     current = []
-    for line in reversed(before.splitlines()):
+    for line in reversed(ud.normalize("NFKC", before).splitlines()):
         line = line.strip()
         if line.startswith("#"):
             break
@@ -262,6 +263,7 @@ def prepare(text):
     result = []
     prev_end = 0
     serial = 0
+    inline_count = 0
     for m in REF.finditer(body):
         if (
             not m[4]
@@ -302,6 +304,17 @@ def prepare(text):
             )
         )
         prev_end = m.end()
+        # Insert the canonical quotation only after a standalone reference.
+        # References in the middle of prose remain linked to the appendix.
+        tail = re.match(r"[ \t.,;:»”)]*(?=\n|$)", body[prev_end:])
+        if tail is not None:
+            prefix = body[max(0, m.start() - 150):m.start()]
+            partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
+            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial)
+            if annotation:
+                result.extend((tail[0], annotation))
+                prev_end += len(tail[0])
+                inline_count += 1
         label = f"{n}:{start}" + (f"–{end}" if start != end else "")
         appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
     result.append(body[prev_end:])
@@ -313,6 +326,8 @@ def prepare(text):
     notes = []
     if not db:
         notes.append("База Tanzil недоступна. Сверка не выполнена.")
+    if inline_count:
+        notes.append(f"Огласованные эталонные цитаты рядом со ссылками — {inline_count}. Авторский текст сохранён; полный аят для сверки не означает, что автор процитировал его целиком.")
     if inferred:
         notes.append(f"Найдено уникальных буквенных совпадений без ссылки — {len(inferred)}. Это кандидаты, не подтверждение цитирования.")
     if counts["skipped"]:
@@ -328,7 +343,7 @@ def prepare(text):
                 "\n\n---\n\n",
                 MARKER,
                 "\n\n## Служебная сверка PdfScan\n\n",
-                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Полный текст аята может быть длиннее авторской цитаты. Переводы и хадисы не проверялись.\n\n",
+                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Огласованные вставки из Tanzil являются служебными, а не авторским текстом. Полный текст аята может быть длиннее авторской цитаты. Переводы и хадисы не проверялись.\n\n",
                 "\n\n".join(notes),
             ]
         )
