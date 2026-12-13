@@ -31,7 +31,7 @@ class CompactStudy(unittest.TestCase):
         self.assertEqual(quran_verify.matched_excerpt("إن الله 44 يأمر بالعدل والإحسان", verse), (None, ""))
         self.assertEqual(quran_verify.matched_excerpt("والإحسان بالعدل يكره الله إن", verse), (None, ""))
 
-    def test_uncertain_reference_only_in_appendix_once(self):
+    def test_uncertain_reference_inserted_as_separate_canonical_note(self):
         verse = "إِنَّ اللَّهَ غَفُورٌ رَحِيمٌ"
         source = "كلام مختلف تماما\n\n(Нисо сураси, 23-оятдан)\n\nДругой абзац.\n\n(Нисо сураси, 23-оятдан)"
         labelled = source.replace("23-оятдан)", "23-оятдан) [4:23]")
@@ -39,8 +39,9 @@ class CompactStudy(unittest.TestCase):
              patch("study.checkrefs.number_references", return_value=labelled):
             text, note = study.prepare(source)
         author, appendix = text.split(study.MARKER)
-        self.assertNotIn(verse, author)
-        self.assertEqual(appendix.count(verse), 1)
+        self.assertEqual(author.count(verse), 2)
+        self.assertIn("границы не подтверждены", author)
+        self.assertNotIn(verse, appendix)
         self.assertIn("كلام مختلف تماما", author)
         self.assertIn("Расхождений — 1", note)
 
