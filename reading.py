@@ -253,6 +253,7 @@ def reconstruct(page, recognize, warnings, force=False):
                     )
                 )
                 and not re.search("[�a-zA-Zа-яА-Я]", value)
+                and (k != "raster" or (letters >= 6 and noise(value) < 5))
             ):
                 result.append(space(value))
                 warnings.append("арабский OCR · сверить")
