@@ -2,6 +2,7 @@
 
 import re, subprocess, unicodedata
 import glyphs
+import arabic_quality
 import pymupdf as pdf
 
 
@@ -23,7 +24,8 @@ def noise(text):
     if not text.strip():
         return 100
     return (
-        5
+        5 * sum(arabic_quality.corrupt(line) for line in text.splitlines())
+        + 5
         * len(
             re.findall(
                 r"[�□\ue000-\uf8ff©]|\[[\u064b-\u065f\u0670\u06d6-\u06ed ]+\]", text
@@ -132,8 +134,9 @@ def reconstruct(page, recognize, warnings, force=False):
                 and size >= 14
                 and (font in glyphs.FONTS or broken or force)
             )
+            damaged_arabic = arabic_quality.dominant(s) and arabic_quality.corrupt(s)
             image = (
-                special
+                damaged_arabic or special
                 or not re.search("[А-Яа-яЁёҲҳЎўҒғҚқ]{2}", s)
                 and (special or (arabic and (broken or force)) or broken > 3)
             )
@@ -232,6 +235,14 @@ def reconstruct(page, recognize, warnings, force=False):
             if k == "image" and value:
                 value = recover_number(trace, box, value)
             letters = len(re.findall("[ء-ي]", value))
+            if k == "image" and arabic_quality.dominant(s) and arabic_quality.corrupt(s):
+                if arabic_quality.suitable(s, value):
+                    result.append(space(value))
+                    warnings.append("локальный OCR повреждённой арабской кодировки · сверить")
+                else:
+                    result.append(s)
+                    warnings.append("арабская кодировка повреждена; исходный фрагмент сохранён")
+                continue
             if (
                 letters >= 3
                 and letters
