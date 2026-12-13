@@ -1,5 +1,6 @@
 import os, re, subprocess, hashlib, time
 import reading
+import adaptive
 import pymupdf as pdf
 import pymupdf4llm as md
 
@@ -287,6 +288,12 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
     deep = mode in ("max", "islam")
     lang = opt["lang"]
     repeated = Counter()
+    geometric_edges = set()
+    if not safe and mode not in ("fast", "ocr"):
+        try:
+            geometric_edges = adaptive.recurring_edges(doc, indices)
+        except (RuntimeError, ValueError, TypeError):
+            pass
     if not safe and mode != "fast":
         for i in indices[:40]:
             edge_cache[i] = set(edges(doc[i]))
@@ -294,16 +301,14 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
     margins = {
         k for k, v in repeated.items() if v >= max(3, min(40, len(indices)) * 0.45)
     }
-    try:
-        headers = False if safe else md.IdentifyHeaders(doc, pages=indices[:24])
-    except Exception:
-        headers = False
+    headers = False if safe else None
     samples = {} if safe else {i: doc[i].get_text().strip() for i in indices[:8]}
     digital_book = len(indices) > 8 and sum(map(bool, samples.values())) >= 5
     hints = Counter(vision.language(t) for t in samples.values() if len(t) > 60)
     hint = next((lang for lang, n in hints.most_common(1) if n >= 4), None)
 
     def read(n):
+        nonlocal headers
         i = indices[n]
         scans = joins = removed = 0
         sources = []
@@ -326,15 +331,25 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
             body = raw
             flags = []
             layout = None
-            if raw and mode != "ocr":
+            if raw and mode not in ("ocr", "fast", "ara"):
+                try:
+                    layout = adaptive.render(page, geometric_edges, suspect)
+                except (RuntimeError, ValueError, TypeError, KeyError):
+                    flags.append("анализ вёрстки недоступен")
+            if raw and mode != "ocr" and not layout:
                 layout = reading.reconstruct(page, fragments, flags, mode == "ara")
             if layout:
                 body = clean_text(layout)
                 if flags:
                     sources.append(i)
                     scans += 1
-            if raw and mode != "ocr" and not layout:
+            if raw and mode != "ocr" and not layout and not safe:
                 try:
+                    if headers is None:
+                        try:
+                            headers = md.IdentifyHeaders(doc, pages=indices[:24])
+                        except Exception:
+                            headers = False
                     body = (
                         md.to_markdown(
                             doc, pages=[i], hdr_info=headers, show_progress=False
