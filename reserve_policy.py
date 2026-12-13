@@ -1,0 +1,66 @@
+"""Conservative selection of independent digital and OCR readings.
+
+A mixed-script page must not be reduced to the OCR output simply because one
+Arabic quote is damaged. Never silently replace a usable prose layer.
+"""
+import re
+import unicodedata as ud
+from collections import Counter
+
+CYR = re.compile(r"[\u0400-\u052f]+")
+LAT = re.compile(r"[A-Za-zÀ-ɏ]+")
+AR = re.compile(r"[\u0621-\u064a\u0750-\u077f\u08a0-\u08ff]+")
+BAD = re.compile(r"[\ufffd-\uffff\ue000-\uf8ff□]")
+BIDI = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def normalize(text):
+    return BIDI.sub("", re.sub(r"[\ufb50-\ufdff\ufe70-\ufefc]",
+                               lambda m: ud.normalize("NFKC", m[0]), text))
+
+
+def prose(text):
+    """Dominant script and its meaningful words, ignoring short symbols."""
+    value = normalize(text).casefold()
+    groups = {name: Counter(w for w in regex.findall(value) if len(w) >= 3)
+              for name, regex in (("cyrl", CYR), ("latin", LAT), ("arabic", AR))}
+    script = max(groups, key=lambda x: sum(groups[x].values()))
+    return script, groups[script]
+
+
+def retained(source, candidate):
+    script, words = prose(source)
+    if not words:
+        return 0.0
+    regex = {"cyrl": CYR, "latin": LAT, "arabic": AR}[script]
+    alt = Counter(w for w in regex.findall(normalize(candidate).casefold()) if len(w) >= 3)
+    return sum((words & alt).values()) / sum(words.values())
+
+
+def prefer_ocr(raw, alt, score, force=False):
+    if not alt or score < (35 if not raw else 60):
+        return False
+    if force or not raw:
+        return True
+    if len(alt) < 30:
+        return False
+    _, words = prose(raw)
+    n = sum(words.values())
+    if n < 8:
+        return score >= 65 and len(alt) > max(30, len(raw) * 1.5)
+    # A reliable body needs evidence that its words survived.
+    overlap = retained(raw, alt)
+    ar_raw = len(AR.findall(normalize(raw)))
+    ar_alt = len(AR.findall(normalize(alt)))
+    if ar_raw >= 5 and ar_alt < ar_raw * .6:
+        return False
+    if BAD.search(raw):
+        return score >= 70 and overlap >= .80 and len(BAD.findall(alt)) < len(BAD.findall(raw))
+    return score >= 85 and overlap >= .95 and len(alt) >= len(raw) * 1.15
+
+
+def recurring_image_pages(lines):
+    """Pages containing raster images. Repeated small graphics still remain
+    flagged, but do not alone justify replacing a valid digital text layer."""
+    return {int(r[0]) - 1 for line in lines if len(r := line.split()) > 4
+            and r[0].isdigit() and r[2] == b"image" and int(r[3]) >= 55}
