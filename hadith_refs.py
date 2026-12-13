@@ -16,6 +16,11 @@ ALIASES = {
     "ibnmajah": r"(?:sunan\s+|сунан\s+|سنن\s+)?(?:ibn[- ]?majah|ibn[- ]?moja|ибн[- ]?маджа|ибн[- ]?мажа|ибн[- ]?можа|ابن\s+ماجه)",
     "adab": r"(?:al[- ]?|аль[- ]?|ال)?(?:adab[- ]?(?:al[- ]?)?mufrad|адаб[- ]?(?:аль[- ]?)?муфрад|أدب\s+المفرد)",
     "ahmad": r"(?:musnad\s+|муснад\s+|مسند\s+)?(?:ahmad|ahmad ibn hanbal|аҳмад|ахмад|أحمد)",
+    "hakim": r"(?:al[- ]?|аль[- ]?|ال)?(?:hakim|hokim|ҳаким|ҳоким|хаким|حاكم)",
+    "darimi": r"(?:ad[- ]?|ад[- ]?|ال)?(?:darimi|dorimiy|доримий|дарими|دارمي)",
+    "bayhaqi": r"(?:al[- ]?|аль[- ]?|ال)?(?:bayhaqi|bayhaqiy|bayhaqi[y]?|байхаки|байҳақий|بيهقي)",
+    "tabarani": r"(?:at[- ]?|ат[- ]?|ال)?(?:tabarani|tabaroniy|табарани|табароний|طبراني)",
+    "ibnhibban": r"(?:ibn[- ]?hibban|ibn[- ]?hibbon|ибн[- ]?хиббан|ибн[- ]?ҳиббон|ابن\s+حبان)",
     "riyad": r"(?:riy[aо]d(?:us|as)?[- ]?(?:al[- ]?)?s[aо]li[hx]i[nm]|ри[яё]д(?:ус|ас)?[- ]?сали[хҳ]ин|رياض\s+الصالحين)",
 }
 MARK = r"(?:hadith|hadis|ҳадис|хадис|хади[сc]|حديث|رقم)"
@@ -60,18 +65,49 @@ def unnumbered(text):
     return list(out.items())
 
 
+def occurrences(text):
+    """Report each reference with its PDF page, not just distinct spellings."""
+    chunks = re.split(r"<!-- PdfScan source page: (\d+) -->", text)
+    pages = [(None, chunks[0])] + [(int(chunks[i]), chunks[i+1]) for i in range(1, len(chunks), 2)]
+    out = []
+    cue = re.compile(r"(?:ривоят\w*|rivoyat\w*|переда[лн]\w*|reported\s+by|narrated\s+by|رواه|أخرجه|متفق\s+عليه)", re.I)
+    for page, body in pages:
+        plain = re.sub(r"[*_]", "", body)
+        found = []
+        numbered = []
+        for collection, pattern in PATTERNS:
+            for m in pattern.finditer(plain):
+                n = int(m["num"])
+                if n > 0:
+                    numbered.append((m.start(), m.end()))
+                    found.append((m.start(), page, " ".join(m[0].split()), (collection,), n))
+        for m in re.finditer(r"\([^()]{2,180}\)", plain, re.S):
+            if any(a < m.end() and b > m.start() for a, b in numbered):
+                continue
+            span = " ".join(m[0].split())
+            if not cue.search(span):
+                continue
+            names = tuple(name for name, alias in ALIASES.items()
+                          if re.search(r"(?<!\w)" + alias + r"(?!\w)", span, re.I))
+            if names:
+                found.append((m.start(), page, span, names, None))
+        out.extend(sorted(found))
+    return out
+
+
 def appendix(text):
-    refs = candidates(text)
-    named = unnumbered(text)
-    if not refs and not named:
+    refs = occurrences(text)
+    if not refs:
         return "", 0
     lines = ["## Ссылки на хадисы — требуется сверка",
-             "Найдены названия сборников и указания на передачу хадисов; номера присутствуют не всегда. Это возможные ссылки из книги, "
-             "а не подтверждение текста, иснада или степени достоверности. "
+             "Найдены указания на передачу хадисов. Каждое вхождение учтено отдельно. "
+             "Это ссылки из книги, а не подтверждение текста, иснада или степени достоверности. "
              "Нумерация разных изданий может отличаться. "
              "Текст хадисов не заменялся. Источник для самостоятельной сверки: https://sunnah.com/."]
-    for collection, number, printed in refs:
-        lines.append(f"- {printed} — {number} (кандидат: {collection}; не сверено)")
-    for printed, collections in named:
-        lines.append(f"- {printed} (источники: {', '.join(collections)}; номер не установлен, не сверено)")
-    return "\n\n".join(lines), len(refs) + len(named)
+    for idx, (_, page, printed, collections, number) in enumerate(refs[:1000], 1):
+        where = f"стр. PDF {page} · " if page else ""
+        num = f"номер {number}" if number else "номер не установлен"
+        lines.append(f"- H{idx} · {where}{printed} (источники: {', '.join(collections)}; {num}, не сверено)")
+    if len(refs) > 1000:
+        lines.append(f"Показано 1000 из {len(refs)} вхождений.")
+    return "\n\n".join(lines), len(refs)
