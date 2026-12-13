@@ -82,3 +82,10 @@ class QualityV33(unittest.TestCase):
 
     def test_mixed_foreign_glyph_not_literal_match(self):
         self.assertEqual(study.assess("إن الله غفور رحيمΣ",["إِنَّ اللَّهَ غَفُورٌ رَحِيمٌ"]),"требуется сверка")
+
+    def test_unknown_glyph_repair_preserves_readable_letters(self):
+        source="ﺍǄǁﻐﺔ ﺍǄﻌﺮﺑﻴﺔ ﺟﻤﻴǁﺔ"
+        self.assertTrue(arabic_quality.literal_glyph_repair(source,"اللغة العربية جميلة"))
+        self.assertFalse(arabic_quality.literal_glyph_repair(source,"اللغة العربية جليلة"))
+        self.assertFalse(arabic_quality.literal_glyph_repair(source,"اللغة الفارسية جميلة"))
+        self.assertFalse(arabic_quality.literal_glyph_repair("وَلا يَحِيقُ المكΣر السيئ","واييق المكز السيخ"))
