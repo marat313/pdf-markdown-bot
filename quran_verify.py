@@ -43,14 +43,14 @@ def excerpt(quote, verse):
 
 def matched_excerpt(quote, verse):
     """Literal comparison; repair only a proven reversal of word order."""
-    found = excerpt(quote, verse)
-    if found:
-        return found, "literal"
     normalized = ud.normalize("NFKC", quote).strip()
     if not normalized or any(c.isalpha() and not ("\u0600" <= c <= "\u08ff") for c in normalized):
         return None, ""
     if re.search(r"\d|[�\ue000-\uf8ff]", normalized):
         return None, ""
+    found = excerpt(quote, verse)
+    if found:
+        return found, "literal"
     words = normalized.split()
     if len(words) < 4 or len(key(normalized)) < 16:
         return None, ""
