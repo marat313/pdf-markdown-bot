@@ -50,8 +50,8 @@ def prefer_ocr(raw, alt, score, force=False):
         return score >= 65 and len(alt) > max(30, len(raw) * 1.5)
     # A reliable body needs evidence that its words survived.
     overlap = retained(raw, alt)
-    ar_raw = len(AR.findall(normalize(raw)))
-    ar_alt = len(AR.findall(normalize(alt)))
+    ar_raw = sum(map(len, AR.findall(normalize(raw))))
+    ar_alt = sum(map(len, AR.findall(normalize(alt))))
     if ar_raw >= 5 and ar_alt < ar_raw * .6:
         return False
     if BAD.search(raw):
