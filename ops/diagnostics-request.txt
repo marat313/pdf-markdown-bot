@@ -1,0 +1,1 @@
+Diagnostics trigger. Change this file only after the read-only identity is configured.
