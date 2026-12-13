@@ -105,7 +105,7 @@ def reference_repair(source, candidate):
     if not numbers(source) or numbers(source)!=numbers(candidate):
         return False
     if not (re.search(r"[\ufb50-\ufdff\ufe70-\ufefc]",source)
-            and re.search(r"سورة|الآية|آية|آیه",candidate)):
+            and (re.search(r"سورة|الآية|آية|آیه",candidate) or re.fullmatch(r"\s*[\[(].+[:،,]\s*\d+[\])]\s*",candidate))):
         return False
     import citations, checkrefs
     labelled=citations.label(candidate,checkrefs.ALIASES,checkrefs.LIMITS)
