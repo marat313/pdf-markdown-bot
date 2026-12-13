@@ -54,11 +54,22 @@ def run(folder, path, backend="read"):
         if not idx or len(idx) > 1500:
             raise InputError("Выбери от 1 до 1500 страниц в меню «Страницы».")
         tick(len(previous["parts"]) if previous else 0, len(idx))
-        if backend in ("read", "safe") and os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) >= 8:
+        if (
+            backend in ("read", "safe")
+            and os.getenv("PDFSCAN_WORKERS") == "2"
+            and len(idx) >= 8
+        ):
             import pipeline
 
             result = pipeline.process(
-                path, idx, options, tick, previous, save, metrics, safe=backend == "safe"
+                path,
+                idx,
+                options,
+                tick,
+                previous,
+                save,
+                metrics,
+                safe=backend == "safe",
             )
         else:
             result = engine.process(
@@ -93,7 +104,11 @@ def monitor(args, folder, tick, check, stage):
 
     with subprocess.Popen(
         args,
-        env={k: v for k, v in os.environ.items() if k not in ("BOT_TOKEN", "OWNER_ID")},
+        env={
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("BOT_TOKEN", "OWNER_ID", "PDFSCAN_TG")
+        },
         start_new_session=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -206,6 +221,10 @@ if __name__ == "__main__":
         write_json(folder / "result", str(exc))
     except Exception as exc:
         import traceback
+
         frame = traceback.extract_tb(exc.__traceback__)[-1]
-        write_json(folder / "failure", [type(exc).__name__, Path(frame.filename).name, frame.lineno])
+        write_json(
+            folder / "failure",
+            [type(exc).__name__, Path(frame.filename).name, frame.lineno],
+        )
         sys.exit(1)

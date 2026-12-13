@@ -2,6 +2,7 @@ import os, re, time, json, threading, queue
 from pathlib import Path
 import requests
 import transport
+import tg_books
 import pymupdf as pdf
 import formats, vision, engine, study, uploads, isolated
 import io, zipfile
@@ -157,7 +158,7 @@ DEFAULT = {
     "size": 25,
 }
 HELP = (
-    "PdfScan 4.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. В облачном режиме — до 20 МБ напрямую, до 100 МБ через /large. В локальном режиме — PDF до 100 МБ прямо в чат. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
+    "PdfScan 4.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. В Google Cloud с MTProto — PDF до 200 МБ прямо в чат. Обычный Bot API — до 20 МБ. Через /large — до 100 МБ. В локальном режиме — PDF до 100 МБ прямо в чат. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
@@ -312,7 +313,13 @@ def dispatch(m):
         ready = Path("q.txt").exists() and Path("meta.xml").exists()
         return reply(
             f"PdfScan 4.0 · {build} · "
-            + ("Локальный API · 100 МБ" if transport.LOCAL else "Облачный API · 20 МБ")
+            + (
+                "Локальный API · 100 МБ"
+                if transport.LOCAL
+                else "Google Cloud · PDF до 200 МБ с MTProto"
+                if gateway
+                else "Облачный API · 20 МБ"
+            )
             + " · Tanzil "
             + ("подключён" if ready else "недоступен"),
             HOME,
@@ -433,6 +440,16 @@ def dispatch(m):
                 return reply(
                     "Для файлов больше 20 МБ выбери обычную конвертацию PDF.", HOME
                 )
+            if gateway and m.get("message_id"):
+                if d["file_size"] > tg_books.LIMIT:
+                    return reply("Лимит PDF через Telegram — 200 МБ.", HOME)
+                opt = parse(dict(state), m.get("caption", "").strip())
+                if opt["op"] != "book":
+                    return reply("Для большой книги выбери обычную конвертацию PDF.")
+                enqueue(dict(d, message_id=m["message_id"]), opt)
+                state.update(op="book", spec="")
+                waiting = False
+                return
             if d["file_size"] > transport.BOOK_LIMIT:
                 return reply("Лимит книги — 100 МБ.", HOME)
             if not transport.LOCAL:
@@ -469,7 +486,7 @@ def convert_job(d, o, job):
     live = d.live if large else {}
     times = {}
     if large:
-        times["Загрузка"] = live.get("elapsed", 0)
+        times[live.get("source", "Загрузка")] = live.get("elapsed", 0)
 
     def stage(message):
         job["status"] = live["status"] = message
@@ -661,7 +678,7 @@ def convert_job(d, o, job):
         print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
         progress.edit(
             "✅ Готово · 100% · "
-            + duration(time.monotonic() - progress.started + times.get("Загрузка", 0))
+            + duration(time.monotonic() - progress.started + live.get("elapsed", 0))
             + "\n"
             + details
         )

@@ -40,11 +40,11 @@ async function request(headers,body=null){
  throw Error('Связь прервалась. Нажми «Продолжить».')
 }
 const state=async()=>await (await request({'X-Action':'state','X-Seq':String(seq)})).json();
-async function follow(){
+async function follow(started){
  go.textContent='Загружено';bar.value=100;
  for(;;){
   const s=await state();
-  if(s.cloud && s.queued){msg.textContent=s.status+' · Можно закрыть вкладку. Результат придёт в Telegram.';return}
+  if(s.cloud && s.queued){msg.textContent=(started?'Проверка и загрузка за '+((performance.now()-started)/1000).toFixed(1)+' с · ':'')+s.status+' · Можно закрыть вкладку. Результат придёт в Telegram.';return}
   if(!s.queued)throw Error('Повтори загрузку.');
   if(s.data){
    await storage({seq:s.seq,data:s.data});
@@ -62,7 +62,7 @@ async function follow(){
 go.onclick=async()=>{
  go.disabled=input.disabled=true;
  try{
-  const file=input.files[0],parts=[];
+  const started=performance.now(),file=input.files[0],parts=[];
   msg.textContent='Проверяю PDF…';
   for(let offset=0;offset<file.size;offset+=2*part){
    const positions=[offset,offset+part].filter(i=>i<file.size);
@@ -103,7 +103,7 @@ go.onclick=async()=>{
   await Promise.all(Array.from({length:parallel},worker));
   if(failed&&!queued)throw failed;
   if(!queued)await send(parts.at(-1));
-  await follow();
+  await follow(started);
  }catch(e){
   msg.textContent=e.message;go.disabled=false;go.textContent='Продолжить'
  }
