@@ -277,6 +277,8 @@ def prepare(text):
     inline_count = 0
     fallback_count = 0
     inline_full = set()
+    deferred = {}
+    accepted_ocr = 0
     for m in REF.finditer(body):
         if (
             not m[4]
@@ -305,6 +307,9 @@ def prepare(text):
         explicit = bool(m[4]) or citations.label(prefix, names, checkrefs.LIMITS).rstrip().endswith(f"[{key}]")
         quote = choose_quote(before, verses, allow_alternative=explicit)
         status = assess(quote, verses)
+        from_ocr = bool(quote and quote not in quote_candidates(before))
+        if from_ocr:
+            accepted_ocr += 1
         matched, method = quran_verify.matched_excerpt(quote, verses[0]) if start == end else (None, "")
         # A bare numerical bracket can be a hadith or a footnote reference.
         # Without explicit surah evidence or literal Quran match, leave it unchanged.
@@ -328,18 +333,21 @@ def prepare(text):
         # Insert the canonical quotation only after a standalone reference.
         # References in the middle of prose remain linked to the appendix.
         tail = re.match(r"[ \t.,;:»”)*_]*(?=\n|$)", body[prev_end:])
-        if tail is not None and start == end and (matched or explicit):
+        if start == end and (matched or explicit):
             partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
-            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial)
+            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial, force=from_ocr)
             if annotation:
-                result.extend((tail[0], annotation))
-                prev_end += len(tail[0])
+                if tail is not None:
+                    result.extend((tail[0], annotation))
+                    prev_end += len(tail[0])
+                else:
+                    deferred[serial] = annotation
                 inline_count += 1
                 if not matched:
                     fallback_count += 1
             if matched == verses[0] or (annotation and not matched):
                 inline_full.add((n, start))
-        if tail is not None and start < end and explicit:
+        if start < end and explicit:
             annotation = quran_verify.range_note(n, start, end, quote, verses, explicit=True)
             if annotation:
                 result.extend((tail[0], annotation))
@@ -349,8 +357,16 @@ def prepare(text):
                     fallback_count += 1
                 inline_full.update((n, i) for i in range(start, end+1))
         label = f"{n}:{start}" + (f"–{end}" if start != end else "")
-        appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
+        appendix.setdefault(label, []).append(f"- Q{serial} — {status}" + ("; подтверждён вариант OCR, цифровой текст сохранён" if from_ocr else ""))
     result.append(body[prev_end:])
+    if deferred:
+        main = []
+        for line in "".join(result).splitlines(keepends=True):
+            main.append(line)
+            for m in re.finditer(r"⟦Q(\d+)\??⟧", line):
+                if annotation := deferred.get(int(m[1])):
+                    main.append(annotation)
+        result = main
     inferred = unlabelled_matches(body, db)
     for (n, i), page in inferred:
         location = f"стр. PDF {page}" if page is not None else "номер страницы не указан"
@@ -361,6 +377,8 @@ def prepare(text):
         notes.append("База Tanzil недоступна. Сверка не выполнена.")
     if inline_count:
         notes.append(f"Огласованные эталонные цитаты рядом со ссылками — {inline_count}. Из них эталонов по явной ссылке без подтверждённых границ — {fallback_count}. Исходное чтение сохранено; эталон отмечен как служебный.")
+    if accepted_ocr:
+        notes.append(f"Вариантов OCR подтверждено по указанным аятам — {accepted_ocr}.")
     if inferred:
         notes.append(f"Найдено уникальных буквенных совпадений без ссылки — {len(inferred)}. Это кандидаты, не подтверждение цитирования.")
     if counts["skipped"]:
