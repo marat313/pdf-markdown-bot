@@ -155,10 +155,12 @@ DEFAULT = {
     "op": "book",
     "spec": "",
     "size": 25,
+    "ai_check": False,
 }
 HELP = (
     "PdfScan 4.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. В облачном режиме — до 20 МБ напрямую, до 100 МБ через /large. В локальном режиме — PDF до 100 МБ прямо в чат. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
     "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
+    "Разовая проверка повреждённых арабских фрагментов через Gemini — /aicheck, отмена — /aicheckoff. По умолчанию выключена.\n"
     "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
 )
 state = DEFAULT.copy()
@@ -228,7 +230,13 @@ def parse(opts, caption):
     tokens = iter(caption.lower().split())
     for arg in tokens:
         key = arg.lstrip("/")
-        if key in MODES.values():
+        if key == "aicheck":
+            if not aicheck.enabled():
+                raise InputError("ИИ-проверка ещё не активирована.")
+            opts.update(mode="ai",fmt="md",op="book",ai_check=True)
+        elif key == "aicheckoff":
+            opts["ai_check"] = False
+        elif key in MODES.values():
             opts["mode"] = key
         elif key in FORMATS:
             opts["fmt"] = key
@@ -247,6 +255,8 @@ def parse(opts, caption):
             opts["spec"] = key
         else:
             raise InputError("Не понял подпись. Пример /islam 13,50-55")
+    if opts.get("ai_check") and (opts["op"]!="book" or opts["fmt"]!="md" or opts["mode"] not in ("ai","islam")):
+        raise InputError("ИИ-проверка доступна только для книги в Markdown.")
     return opts
 
 
@@ -279,6 +289,14 @@ def dispatch(m):
             chat_id=uid,
             text="Доступ закрыт. Команда /id покажет твой ID.",
         )
+    if text == "/aicheck":
+        if not aicheck.enabled():
+            return reply("ИИ-проверка ещё не активирована в Google Cloud.", HOME)
+        state.update(mode="ai",fmt="md",op="book",ai_check=True)
+        return reply("Разовая ИИ-проверка включена: до 20 арабских фрагментов следующего PDF будут отправлены Gemini в Google Cloud (платный API). Оригинал сохраняется. Пришли PDF или нажми /large. /aicheckoff — отмена.",HOME)
+    if text == "/aicheckoff":
+        state["ai_check"] = False
+        return reply("ИИ-проверка выключена. Только локальная обработка.",HOME)
     if transport.LOCAL and text in ("/large", "📚 Большая книга"):
         return reply(
             "Пришли PDF до 100 МБ прямо сюда как документ. До 1500 страниц за раз.",
@@ -302,7 +320,9 @@ def dispatch(m):
                 info.split("Оставь")[0]
                 + "После подтверждения загрузки вкладку можно закрыть. Обработка в Google Cloud, статус /status."
             )
-        state.update(op="book", spec="")
+        if state.get("ai_check"):
+            info += "\nИИ-проверка: включена для этой загрузки, до 20 фрагментов."
+        state.update(op="book", spec="", ai_check=False)
         waiting = False
         return api(
             "sendMessage", chat_id=OWNER, text=info, reply_markup=json.dumps(markup)
@@ -323,7 +343,7 @@ def dispatch(m):
             stop.set()
             return reply("Остановлю после текущего этапа. /clear очищает очередь.")
         merge.clear()
-        state["op"] = "book"
+        state.update(op="book",ai_check=False)
         waiting = False
         return reply("Нет активной конвертации. Выбор инструмента отменён.", HOME)
     if text == "/clear":
@@ -336,7 +356,7 @@ def dispatch(m):
             except queue.Empty:
                 break
         merge.clear()
-        state["op"] = "book"
+        state.update(op="book",ai_check=False)
         return reply("Очередь очищена.", HOME)
     if text in ["/start", "/help", "Меню", "/menu", "Сброс", "/reset"]:
         waiting = False
@@ -383,14 +403,18 @@ def dispatch(m):
         return reply("Введи номера страниц PDF. Пример 1,13,50-55 или 101-")
     if text in ("/original", "/ai"):
         state["mode"] = text[1:]
+        state["ai_check"] = False
     elif text in MODES:
         state["mode"] = MODES[text]
+        state["ai_check"] = False
     elif text in LANGS:
         state["lang"] = LANGS[text]
     elif text.lower() in FORMATS:
         state["fmt"] = text.lower()
+        state["ai_check"] = False
     elif text in OPS:
         state["op"] = OPS[text]
+        state["ai_check"] = False
         if state["op"] == "merge":
             merge.clear()
             return reply(
@@ -412,9 +436,9 @@ def dispatch(m):
             return reply("Нет отмеченных страниц.")
         return enqueue(
             d,
-            dict(o, mode="max", spec=",".join(str(i + 1) for i in issues), op="book")
+            dict(o, mode="max", ai_check=False, spec=",".join(str(i + 1) for i in issues), op="book")
             if text == "/retry"
-            else dict(state),
+            else dict(state, ai_check=False),
         )
     elif waiting and re.fullmatch(r"[\d, –-]+", text):
         state["spec"] = text.replace(" ", "")
@@ -436,6 +460,8 @@ def dispatch(m):
             if d["file_size"] > transport.BOOK_LIMIT:
                 return reply("Лимит книги — 100 МБ.", HOME)
             if not transport.LOCAL:
+                if "/aicheck" in m.get("caption","").lower().split():
+                    state.update(parse(dict(state),m["caption"].strip()))
                 return dispatch({"chat": m["chat"], "text": "/large"})
         if state["op"] == "merge":
             if len(merge) >= 8 or not d.get("file_name", "").lower().endswith(".pdf"):
@@ -443,8 +469,10 @@ def dispatch(m):
             merge.append(d)
             return reply(f"Добавлено PDF — {len(merge)}.")
         opt = parse(dict(state), m.get("caption", "").strip())
+        if opt.get("ai_check") and (not aicheck.enabled() or opt["op"]!="book" or opt["fmt"]!="md" or opt["mode"] not in ("ai","islam")):
+            return reply("ИИ-проверка доступна только для PDF-книги в Markdown после активации.",HOME)
         enqueue(d, opt)
-        state.update(op="book", spec="")
+        state.update(op="book", spec="", ai_check=False)
         waiting = False
         return
     return reply(options() + "\nПришли файл.", HOME)
@@ -452,6 +480,7 @@ def dispatch(m):
 
 import continuity
 import arabic_quality
+import aicheck
 
 
 def convert_job(d, o, job):
@@ -540,6 +569,7 @@ def convert_job(d, o, job):
         op = o["op"]
         fmt = o["fmt"]
         margin_repairs = 0
+        ai_report = ""
         if ext in ("jpg", "jpeg", "png", "webp", "tiff", "bmp"):
             data = formats.photo(data)
             ext = "pdf"
@@ -570,6 +600,10 @@ def convert_job(d, o, job):
                 )
                 times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
+                if o.get("ai_check") is True and fmt=="md" and o["mode"] in ("ai","islam"):
+                    ai_started=time.monotonic()
+                    parts,ai_report=aicheck.review(parts,issues,source,data,getattr(job,"ai_reserve",None),check,stage)
+                    times["Выборочная ИИ-проверка"]=time.monotonic()-ai_started
                 unreadable_count = sum(body.startswith("> ⚠ Страница PDF ") for _, body in parts)
                 provenance = o["mode"] in ("ai", "islam") and fmt == "md"
                 if provenance:
@@ -649,6 +683,8 @@ def convert_job(d, o, job):
             elif o["mode"] in ("original", "islam", "ai") and op in ("book", "preview"):
                 text = engine.checkrefs.number_references(text)
             text = arabic_quality.strip_candidates(text)
+            if ai_report:
+                text += "\n\n---\n\n## Служебная ИИ-проверка\n\n" + ai_report + "\n"
             if not text.strip():
                 raise InputError(
                     "Не удалось извлечь текст. Попробуй /ocr с языком книги."
