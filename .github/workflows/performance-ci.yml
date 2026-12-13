@@ -1,0 +1,17 @@
+name: PDF regression tests
+on:
+  push:
+    branches: [performance-audit]
+  pull_request:
+    branches: [cloud-run-prep]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n cloud-run.sh
+      - run: docker build -t pdfscan-test .
+      - run: docker run --rm -e OWNER_ID=42 -e BOT_TOKEN=test pdfscan-test python -m unittest -v
