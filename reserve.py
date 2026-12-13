@@ -128,15 +128,17 @@ def process(path, opt, tick, previous, save, metrics):
         ))
 
     start = len(previous["parts"]) if previous else 0
-    if os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) - start >= 2:
+    workers = min(pipeline.worker_count(), len(idx) - start)
+    if workers >= 2:
+        metrics["workers"] = workers
         # Only external Poppler/Tesseract processes touch the PDF here.
         def page(n):
             reader = engine.prepare_reader(None, idx, opt, lambda *_: None, {},
                                            safe=True, alternate=alternate)
             return reader(n)
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            result = convert(pipeline.ordered(pool, start, len(idx), page))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            result = convert(pipeline.ordered(pool, start, len(idx), page, window=workers * 2))
     else:
         result = convert()
     result[1] += " Poppler · сверь арабские цитаты и изображения с оригиналом."
