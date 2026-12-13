@@ -64,7 +64,7 @@ def matched_excerpt(quote, verse):
     return (matches.pop(), "rtl") if len(matches) == 1 else (None, "")
 
 
-def reference_note(n, start, end, quote, verses, partial=False):
+def reference_note(n, start, end, quote, verses, partial=False, force=False):
     """Return a clearly marked annotation; never claim an uncertain match."""
     if start != end:
         return ""
@@ -73,7 +73,7 @@ def reference_note(n, start, end, quote, verses, partial=False):
     if method == "rtl":
         label = "Эталон совпавшего фрагмента; подтверждён обратный порядок слов или строк"
     elif found and found == verse and not partial:
-        if ud.normalize("NFC", quote).strip() == ud.normalize("NFC", verse).strip():
+        if not force and ud.normalize("NFC", quote).strip() == ud.normalize("NFC", verse).strip():
             return ""
         label = "Эталон полного аята; буквы совпадают после нормализации"
     elif found and found != verse:
