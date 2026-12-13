@@ -10,6 +10,7 @@ import unicodedata
 from PIL import Image
 import engine
 import vision
+import reserve_policy
 
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, RuntimeError)
 
@@ -33,12 +34,7 @@ def read(path, i, opt, illustrated):
         text = call(
             "pdftotext", *bounds, "-layout", "-nopgbrk", "-enc", "UTF-8", path, "-"
         ).decode()
-        text = re.sub("[\u202a-\u202e]", "", text)
-        text = re.sub(
-            "[\ufb50-\ufdff\ufe70-\ufefc]",
-            lambda m: unicodedata.normalize("NFKC", m[0]),
-            text,
-        )
+        text = reserve_policy.normalize(text)
         raw = engine.clean_text(
             "\n".join(line.strip() for line in text.splitlines()).strip()
         )
@@ -62,18 +58,17 @@ def read(path, i, opt, illustrated):
             if im.getextrema() == (255, 255) and not raw:
                 return "", False, ["пустая страница"]
             lang = "ara" if opt["mode"] == "ara" else opt["lang"]
+            if lang == "auto" and len(raw) >= 60:
+                main = vision.language(raw)
+                lang = main + "+ara" if main != "ara" and engine.ARABIC.search(raw) else main
             alt, score = vision.read_page(
                 im.convert("L"), lang, opt["mode"] in ("max", "islam", "ara"), False
             )
-        if alt and (
-            bad or opt["mode"] == "ocr" or len(raw) < 30 and len(alt) > len(raw) * 2
-        ):
-            if not raw or (
-                score >= 60
-                and (not engine.ARABIC.search(raw) or engine.ARABIC.search(alt))
-            ):
-                flags.append(f"OCR {score}/100")
-                return engine.reflow(alt, set())[0], True, flags
+        if reserve_policy.prefer_ocr(raw, alt, score, force=opt["mode"] == "ocr"):
+            flags.append(f"OCR {score}/100")
+            return engine.reflow(alt, set())[0], True, flags
+        if bad and raw:
+            flags.append("сохранён цифровой текст; OCR не подтвердил улучшение")
         if illustrated:
             flags.append("сверить изображения с оригиналом")
     except ERRORS:
