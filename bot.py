@@ -451,6 +451,7 @@ def dispatch(m):
 
 
 import continuity
+import arabic_quality
 
 
 def convert_job(d, o, job):
@@ -647,6 +648,7 @@ def convert_job(d, o, job):
                     text += "\n\n---\n\n## Служебный отчёт о качестве PDF\n\n" + report + "\n"
             elif o["mode"] in ("original", "islam", "ai") and op in ("book", "preview"):
                 text = engine.checkrefs.number_references(text)
+            text = arabic_quality.strip_candidates(text)
             if not text.strip():
                 raise InputError(
                     "Не удалось извлечь текст. Попробуй /ocr с языком книги."
