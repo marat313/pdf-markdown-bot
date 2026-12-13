@@ -199,6 +199,53 @@ def unmatched(quote, verses, start):
     return missing
 
 
+def unlabelled_matches(text, verses):
+    """Report only unique literal letter matches; no speculative fuzzy attribution."""
+    if not verses:
+        return []
+    import citations
+    index = [(key, citations.skeleton(value)) for key, value in verses.items()]
+    matches = []
+    seen = set()
+    page = None
+    blocks = []
+    current = []
+    end = 0
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        marker = re.fullmatch(r"<!-- PdfScan source page: (\d+) -->\s*", line)
+        n = len(AR.findall(line))
+        other = len(CYR.findall(line)) + len(LAT.findall(line))
+        if n >= 3 and n >= max(3, other * 2) and not marker:
+            current.append(line.strip())
+            end = offset + len(line)
+        elif line.strip():
+            if current:
+                blocks.append((page, " ".join(current), end))
+                current = []
+            if marker:
+                page = int(marker[1])
+        offset += len(line)
+    if current:
+        blocks.append((page, " ".join(current), end))
+    for page, block, end in blocks[:1000]:
+        quote = citations.skeleton(block)
+        if not 24 <= len(quote) <= 1500 or reading.noise(block) >= 5:
+            continue
+        if REF.search(block) or REF.search(text[end:end + 600]):
+            continue
+        candidates = [key for key, value in index if quote in value]
+        if len(candidates) != 1:
+            continue
+        key = candidates[0]
+        if (key, page) not in seen:
+            seen.add((key, page))
+            matches.append((key, page))
+        if len(matches) >= 100:
+            break
+    return matches
+
+
 def prepare(text):
     if MARKER in text.splitlines():
         return text, "Сверка уже включена."
@@ -258,10 +305,16 @@ def prepare(text):
         label = f"{n}:{start}" + (f"–{end}" if start != end else "")
         appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
     result.append(body[prev_end:])
+    inferred = unlabelled_matches(body, db)
+    for (n, i), page in inferred:
+        location = f"стр. PDF {page}" if page is not None else "номер страницы не указан"
+        appendix.setdefault(f"{n}:{i}", []).append("- Возможная цитата без ссылки: уникальное буквенное совпадение после нормализации · " + location + ". Требуется сверка контекста.")
     hadith_report, hadith_count = hadith_refs.appendix(body)
     notes = []
     if not db:
         notes.append("База Tanzil недоступна. Сверка не выполнена.")
+    if inferred:
+        notes.append(f"Найдено уникальных буквенных совпадений без ссылки — {len(inferred)}. Это кандидаты, не подтверждение цитирования.")
     if counts["skipped"]:
         notes.append(f"Пропущено ссылок из-за лимита — {counts['skipped']}.")
     suspicious = sum(reading.noise(l) > 0 for l in body.splitlines() if AR.search(l))
