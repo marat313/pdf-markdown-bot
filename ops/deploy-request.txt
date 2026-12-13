@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.2: local chapter headers and prose spacing; corrupt Arabic glyph detection, region-only retry, numeric retention, short verse ranges and hadith aliases
+adaptive-v3.2 fix: verify visual-order Arabic numbers using glyph coordinates; preserve hadith source order; require complete regression pass
