@@ -206,6 +206,13 @@ def database():
             verses[int(a), int(b)] = c
     if len(verses) != 6236:
         raise ValueError()
+    # Tanzil text export may prefix the first verse with the unnumbered basmala.
+    # Copy the verse substring verbatim, not the prefatory text. Never remove
+    # the numbered basmala in 1:1 or the one within 27:30.
+    basmala = verses[1, 1]
+    for (n, i), value in list(verses.items()):
+        if i == 1 and n not in (1, 9) and value.startswith(basmala + " "):
+            verses[n, i] = value[len(basmala):].lstrip()
     names = ALIASES.copy()
     for node in ET.parse("meta.xml").iter("sura"):
         for key in ("tname", "name"):
