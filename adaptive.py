@@ -86,6 +86,9 @@ def complex_geometry(page, items):
     # Actual ruled tables are delegated even when a row is extracted as one line.
     h = v = 0
     for drawing in page.get_drawings():
+        rect = drawing.get("rect")
+        if rect and (rect.y1 < page.rect.height * .10 or rect.y0 > page.rect.height * .90):
+            continue
         for item in drawing["items"]:
             if item[0] == "l":
                 a, b = item[1:]
@@ -116,13 +119,11 @@ def render(page, repeated, suspicious):
     items = sorted(rows(page), key=lambda r: (r["box"].y0, r["box"].x0))
     if not items:
         return None
-    if complex_geometry(page, items):
-        return None
     items = [r for r in items if edge_key(r, page.rect) not in repeated]
-    if not items:
+    if not items or complex_geometry(page, items):
         return None
     if any(BAD.search(r["text"]) or
-           (AR.search(r["text"]) and suspicious(r["text"])) for r in items):
+           (AR.search(r["text"]) and (suspicious(r["text"]) or re.search(r"[\ufb50-\ufdff\ufe70-\ufefc]", r["text"]))) for r in items):
         return None
     # Use a character-weighted typical font size rather than a fixed point size.
     sizes = Counter()
