@@ -234,3 +234,46 @@ def marked(text):
         return m[0] + f" [{candidates[0]}:{num}]"
 
     return MARK.sub(annotate, text)
+
+
+# A verse heading has a number before the quotation rather than after it.
+# Resolve only when the nearby Arabic matches a unique verse with that number.
+HEADING = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}\s*)?(?:\*\*)?(?:(?P<n1>\d{1,3})[ \t]*[-‑– ]?[ \t]*(?:оят|oyat|аят|ayet|verse|آية)|(?:аят|verse|آية)[ \t]+(?P<n2>\d{1,3}))(?:\*\*)?[ \t]*$"
+)
+
+
+def heading_labels(text, verses):
+    from quran_verify import matched_excerpt, key as arabic_key
+    groups = defaultdict(list)
+    for (n, i), value in verses.items():
+        groups[i].append((n, value))
+    inserts = []
+    for m in HEADING.finditer(text):
+        number = int(m["n1"] or m["n2"])
+        after = text[m.end():m.end()+1400]
+        # Never search beyond the next heading or source page boundary.
+        stop = re.search(r"(?m)^\s*(?:<!-- PdfScan source page:|#{1,6}\s)|\n\s*\d{1,3}[-‑– ](?:oyat|оят|аят)\b", after)
+        if stop:
+            after = after[:stop.start()]
+        quote = []
+        end = 0
+        for line in re.finditer(r"[^\n]+", after):
+            value = line[0].strip()
+            letters = arabic_key(value)
+            if len(letters) >= 3 and not re.search(r"[A-Za-zА-Яа-я]", value):
+                quote.append(value)
+                end = line.end()
+            elif quote:
+                break
+        if not quote or len(arabic_key(" ".join(quote))) < 16:
+            continue
+        if re.search(r"\[\d+:\d+", after[:end+160]):
+            continue
+        hits = [n for n, value in groups.get(number, [])
+                if matched_excerpt("\n".join(quote), value)[0]]
+        if len(hits) == 1:
+            inserts.append((m.end()+end, f" [{hits[0]}:{number}]"))
+    for offset, label in reversed(inserts):
+        text = text[:offset] + label + text[offset:]
+    return text
