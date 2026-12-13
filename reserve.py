@@ -123,6 +123,12 @@ def process(path, opt, tick, previous, save, metrics):
         body, used, flags = read(path, i, opt, i in images)
         if not used:
             body = reserve_policy.remove_margins(body, repeated)
+            if opt["mode"] not in ("ocr", "fast") and len(body) >= 120:
+                try:
+                    xml = call("pdftotext", "-f", str(i+1), "-l", str(i+1), "-bbox-layout", path, "-")
+                    body = reserve_policy.format_headings(body, xml)
+                except (*ERRORS, ParseError, KeyError):
+                    pass
         return body, used, flags
 
     def convert(results=None):
