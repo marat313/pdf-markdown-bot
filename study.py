@@ -127,6 +127,8 @@ def assess(quote, verses):
         return "буквы совпадают, знаки или огласовки различаются"
     if len(q) >= 10 and q in ref:
         return "совпадает фрагмент по буквам"
+    if len(verses) == 1 and quran_verify.matched_excerpt(quote, verses[0])[1] == "rtl":
+        return "совпадает после исправления порядка RTL"
     return "требуется сверка"
 
 
@@ -140,20 +142,20 @@ def quote_candidates(before):
             break
         if line.startswith("<!-- PdfScan source page:"):
             if current:
-                blocks.append(" ".join(reversed(current)))
+                blocks.append("\n".join(reversed(current)))
                 current = []
-            continue
+            break
         n = len(AR.findall(ud.normalize("NFKC", line)))
         other = len(CYR.findall(line)) + len(LAT.findall(line))
         if n >= 3 and n >= max(3, other * 2):
             current.append(line)
-        elif line and current:
-            blocks.append(" ".join(reversed(current)))
+        elif current:
+            blocks.append("\n".join(reversed(current)))
             current = []
         if len(blocks) >= 5:
             break
     if current and len(blocks) < 5:
-        blocks.append(" ".join(reversed(current)))
+        blocks.append("\n".join(reversed(current)))
     return blocks
 
 
@@ -167,7 +169,7 @@ def choose_quote(before, verses):
         if assess(q, verses).startswith(("совпадает с огласовками", "буквы совпадают")):
             return q
     for q in candidates:
-        if assess(q, verses).startswith("совпадает фрагмент"):
+        if assess(q, verses).startswith(("совпадает фрагмент", "совпадает после исправления")):
             return q
     return candidates[0]
 
@@ -265,6 +267,7 @@ def prepare(text):
     prev_end = 0
     serial = 0
     inline_count = 0
+    inline_full = set()
     for m in REF.finditer(body):
         if (
             not m[4]
@@ -290,6 +293,14 @@ def prepare(text):
         verses = [db[n, i] for i in range(start, end + 1)]
         quote = choose_quote(before, verses)
         status = assess(quote, verses)
+        prefix = body[max(0, m.start() - 180):m.start()]
+        key = f"{n}:{start}" + (f"–{end}" if start != end else "")
+        explicit = bool(m[4]) or citations.label(prefix, names, checkrefs.LIMITS).rstrip().endswith(f"[{key}]")
+        matched, method = quran_verify.matched_excerpt(quote, verses[0]) if start == end else (None, "")
+        # A bare numerical bracket can be a hadith or a footnote reference.
+        # Without explicit surah evidence or literal Quran match, leave it unchanged.
+        if not explicit and not matched and not status.startswith(("совпадает с огласовками", "буквы совпадают", "совпадает фрагмент")):
+            continue
         if start < end and quote:
             missing = unmatched(quote, verses, start)
             if missing:
@@ -308,19 +319,15 @@ def prepare(text):
         # Insert the canonical quotation only after a standalone reference.
         # References in the middle of prose remain linked to the appendix.
         tail = re.match(r"[ \t.,;:»”)]*(?=\n|$)", body[prev_end:])
-        if tail is not None:
-            prefix = body[max(0, m.start() - 150):m.start()]
-            key = f"{n}:{start}" + (f"–{end}" if start != end else "")
-            # Plain numeric references can belong to another book. Require
-            # an explicit Quran citation or corroborating Arabic text.
-            explicit = bool(m[4]) or citations.label(prefix, names, checkrefs.LIMITS).rstrip().endswith(f"[{key}]")
-            corroborated = start == end and quran_verify.excerpt(quote, verses[0]) is not None
+        if tail is not None and matched:
             partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
-            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial) if explicit or corroborated else ""
+            annotation = quran_verify.reference_note(n, start, end, quote, verses, partial=partial)
             if annotation:
                 result.extend((tail[0], annotation))
                 prev_end += len(tail[0])
                 inline_count += 1
+            if matched == verses[0]:
+                inline_full.add((n, start))
         label = f"{n}:{start}" + (f"–{end}" if start != end else "")
         appendix.setdefault(label, []).append(f"- Q{serial} — {status}")
     result.append(body[prev_end:])
@@ -333,7 +340,7 @@ def prepare(text):
     if not db:
         notes.append("База Tanzil недоступна. Сверка не выполнена.")
     if inline_count:
-        notes.append(f"Огласованные эталонные цитаты рядом со ссылками — {inline_count}. Авторский текст сохранён; полный аят для сверки не означает, что автор процитировал его целиком.")
+        notes.append(f"Огласованные эталонные цитаты рядом со ссылками — {inline_count}. Авторский текст сохранён; неподтверждённые аяты приведены только в приложении.")
     if inferred:
         notes.append(f"Найдено уникальных буквенных совпадений без ссылки — {len(inferred)}. Это кандидаты, не подтверждение цитирования.")
     if counts["skipped"]:
@@ -349,7 +356,7 @@ def prepare(text):
                 "\n\n---\n\n",
                 MARKER,
                 "\n\n## Служебная сверка PdfScan\n\n",
-                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Огласованные вставки из Tanzil являются служебными, а не авторским текстом. Полный текст аята может быть длиннее авторской цитаты. Переводы и хадисы не проверялись.\n\n",
+                "Этот раздел добавлен программой и не входит в книгу. Метки Q указывают на ссылки. Вопросительный знак означает расхождение или отсутствие найденной цитаты. Сравнение использует ближайший предшествующий арабский блок. Огласованные вставки из Tanzil содержат только совпавшие фрагменты. Неустановленные границы цитаты: полный аят приведён в приложении, а не в основном тексте. Переводы и хадисы не проверялись.\n\n",
                 "\n\n".join(notes),
             ]
         )
@@ -361,8 +368,9 @@ def prepare(text):
             result.append(f"\n**V{i}**\n\n{variant}\n")
     if appendix:
         result.append(
-            "\n\nИсточник — [Tanzil Project](https://tanzil.net/), Uthmani 1.1. Ниже приведены полные аяты.\n"
+            "\n\nИсточник — [Tanzil Project](https://tanzil.net/), Uthmani 1.1. Ниже приведены полные аяты для сверки, если они ещё не приведены целиком в основном тексте.\n"
         )
+        printed = set(inline_full)
         for label, items in appendix.items():
             n, start, *tail = map(int, re.split("[:–]", label))
             result.append(
@@ -371,7 +379,9 @@ def prepare(text):
                 + "\n"
             )
             for i in range(start, (tail or [start])[0] + 1):
-                result.append(f"\n**{n}:{i}**\n\n{db[n, i]}\n")
+                if (n, i) not in printed:
+                    result.append(f"\n**{n}:{i}**\n\n{db[n, i]}\n")
+                    printed.add((n, i))
         notice = Path("q.txt").read_text().split("# PLEASE DO NOT REMOVE", 1)
         if len(notice) == 2:
             result.append(
