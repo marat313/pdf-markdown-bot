@@ -54,13 +54,15 @@ def run(folder, path, backend="read"):
         if not idx or len(idx) > 1500:
             raise InputError("Выбери от 1 до 1500 страниц в меню «Страницы».")
         tick(len(previous["parts"]) if previous else 0, len(idx))
-        if backend == "read" and os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) >= 8:
+        if backend in ("read", "safe") and os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) >= 8:
             import pipeline
 
-            result = pipeline.process(path, idx, options, tick, previous, save, metrics)
+            result = pipeline.process(
+                path, idx, options, tick, previous, save, metrics, safe=backend == "safe"
+            )
         else:
             result = engine.process(
-                doc, idx, options, tick, previous, save, metrics, safe=backend == "safe"
+                doc, idx, options, tick, previous, save, metrics, safe=backend != "read"
             )
         write_json(folder / "result", result)
 
@@ -104,6 +106,10 @@ def monitor(args, folder, tick, check, stage):
                     return 124
                 time.sleep(0.25)
             update()
+            failure = folder / "failure"
+            if failure.exists():
+                print("PDF error", stage, json.loads(failure.read_text()), flush=True)
+                failure.unlink()
             print("PDF", stage, "exit", proc.returncode, "progress", last, flush=True)
             return proc.returncode
         finally:
@@ -131,7 +137,10 @@ def convert(path, data, options, tick, check, stage):
             (folder / "checkpoint").write_bytes(tick.resume)
         original = path
         saved = folder / "checkpoint"
-        for backend in ("read", "safe", "poppler"):
+        backends = ["read", "safe", "poppler"]
+        if os.getenv("PDFSCAN_WORKERS") == "2":
+            backends.insert(2, "serial")
+        for backend in backends:
             check()
             if backend != "read":
                 for name in ("progress", "error", "result"):
@@ -155,6 +164,8 @@ def convert(path, data, options, tick, check, stage):
                         == 0
                     ):
                         path = rebuilt
+                elif backend == "serial":
+                    stage(f"Повтор в один процесс. Сохранено страниц — {done}.")
                 else:
                     path = original
                     stage(f"Перехожу на Poppler. Сохранено страниц — {done}.")
@@ -170,10 +181,10 @@ def convert(path, data, options, tick, check, stage):
             if code == 0:
                 result = json.loads((folder / "result").read_text(encoding="utf8"))
                 if (folder / "error").exists():
-                    if backend == "safe":
+                    if backend in ("safe", "serial"):
                         continue
                     raise InputError(result)
-                if backend == "safe":
+                if backend in ("safe", "serial"):
                     result[1] += (
                         " Использована пересобранная копия PDF. Сверь сложные фрагменты."
                         if path != original
@@ -194,5 +205,7 @@ if __name__ == "__main__":
         (folder / "error").touch()
         write_json(folder / "result", str(exc))
     except Exception as exc:
-        print("PDF error", type(exc).__name__)
+        import traceback
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        write_json(folder / "failure", [type(exc).__name__, Path(frame.filename).name, frame.lineno])
         sys.exit(1)

@@ -65,9 +65,16 @@ class Progress:
         now = time.monotonic()
         self.total = total
         info = info or {}
-        if not done or done == info.get("start") and not hasattr(self, "base"):
+        start = info.get("start", 0)
+        if not hasattr(self, "base") or self.base != start or done < self.last_done:
             self.processing = now
-            self.base = done
+            self.base = start
+            self.samples = [(start, now)]
+        self.last_done = done
+        if done > self.samples[-1][0]:
+            self.samples.append((done, now))
+            while len(self.samples) > 2 and done - self.samples[1][0] >= 30:
+                self.samples.pop(0)
         if self.total and now - self.last < 5 and getattr(self, "notified", False):
             return
         self.notified = True
@@ -75,9 +82,10 @@ class Progress:
         percent = done * 100 // total
         blocks = percent // 10
         eta = "Оцениваю время…"
-        delta = done - info.get("start", 0)
-        if delta >= 2:
-            remaining = (now - self.processing) * (total - done) / delta
+        first, since = self.samples[0]
+        delta = done - first
+        if delta >= 8 and len(self.samples) >= 3:
+            remaining = (now - since) * (total - done) / delta
             eta = "Осталось примерно " + duration(remaining)
         extra = ""
         if info:

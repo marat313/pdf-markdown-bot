@@ -507,7 +507,7 @@ def process(
     if results is None:
         results = map(read, range(len(parts), len(indices)))
     else:
-        stats["step"] = "Два процесса"
+        stats["step"] = "Резерв · 2 процесса" if safe else "Два процесса"
         tick(len(parts), len(indices))
     for n, row in enumerate(results, start=len(parts)):
         i, body, flags, num, joined, dropped, src, hits, elapsed = row

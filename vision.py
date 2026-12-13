@@ -29,7 +29,7 @@ def run(image, args, timeout=70):
     import io
 
     buf = io.BytesIO()
-    image.save(buf, format="PNG", dpi=(300, 300))
+    image.save(buf, format="PNG", dpi=(300, 300), compress_level=1)
     return subprocess.run(
         ["tesseract", "stdin", "stdout", *args],
         input=buf.getvalue(),

@@ -1,5 +1,7 @@
 """Last-resort reader. All PDF parsing runs in independent Poppler processes."""
 
+from concurrent.futures import ThreadPoolExecutor
+import pipeline
 import io
 import os
 import re
@@ -54,7 +56,6 @@ def read(path, i, opt, illustrated):
             "-scale-to",
             "3100",
             "-gray",
-            "-png",
             path,
         )
         with Image.open(io.BytesIO(image)) as im:
@@ -109,8 +110,11 @@ def process(path, opt, tick, previous, save, metrics):
         }
     except ERRORS:
         images = set(idx)
-    result = list(
-        engine.process(
+    def alternate(i):
+        return read(path, i, opt, i in images)
+
+    def convert(results=None):
+        return list(engine.process(
             None,
             idx,
             opt,
@@ -119,9 +123,22 @@ def process(path, opt, tick, previous, save, metrics):
             save,
             metrics,
             safe=True,
-            alternate=lambda i: read(path, i, opt, i in images),
-        )
-    )
+            alternate=alternate,
+            results=results,
+        ))
+
+    start = len(previous["parts"]) if previous else 0
+    if os.getenv("PDFSCAN_WORKERS") == "2" and len(idx) - start >= 2:
+        # Only external Poppler/Tesseract processes touch the PDF here.
+        def page(n):
+            reader = engine.prepare_reader(None, idx, opt, lambda *_: None, {},
+                                           safe=True, alternate=alternate)
+            return reader(n)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result = convert(pipeline.ordered(pool, start, len(idx), page))
+    else:
+        result = convert()
     result[1] += " Poppler · сверь арабские цитаты и изображения с оригиналом."
     check_images = sorted(set(idx) & images)
     if check_images:
