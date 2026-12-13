@@ -2,12 +2,13 @@ import os, re, subprocess, hashlib, time
 import reading
 import adaptive
 import reserve_policy
+import arabic_quality
 import pymupdf as pdf
 import pymupdf4llm as md
 
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER = os.getenv("OWNER_ID", "").strip()
-CONVERTER_REV = b"adaptive-v3.2"
+CONVERTER_REV = b"adaptive-v3.3"
 
 
 class InputError(Exception):
@@ -120,7 +121,16 @@ def arabic_blocks(page, force, recognize=None):
         if result:
             result = reading.recover_number(page.get_texttrace(), box, result)
         if len(re.findall(r"[ء-ي]", result)) >= 2 and not BAD.search(result):
-            output.append("\n" + result + "\n")
+            if not force and arabic_quality.arabic_count(value) >= 6:
+                checked = reading.recover_number(page.get_texttrace(), box, value, require_reference=False)
+                if arabic_quality.reference_repair(checked,result):
+                    output.append("\n" + result + "\n")
+                elif arabic_quality.dominant(value) and arabic_quality.numbers(checked)==arabic_quality.numbers(result):
+                    output.append("\n" + arabic_quality.pack_candidate(value,result) + "\n")
+                else:
+                    output.append(value)
+            else:
+                output.append("\n" + result + "\n")
         else:
             output.append(value)
     return "\n".join(output).strip(), used
@@ -249,7 +259,7 @@ def reflow(body, remove, starts=()):
             s
             and prev
             and not re.match(r"^([#>|*+\-_]|\d+[.)]\s)", s)
-            and not re.match(r"^([#>|*+\-_]|\d+[.)]\s)", prev)
+            and not re.match(r"^([#>|*+\-_]|\d+[.)]\s|<!--)", prev)
             and not ARABIC.search(s + prev[-50:])
             and s[0].islower()
         ):
