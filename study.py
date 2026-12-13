@@ -330,8 +330,7 @@ def prepare(text):
             )
         )
         prev_end = m.end()
-        # Insert the canonical quotation only after a standalone reference.
-        # References in the middle of prose remain linked to the appendix.
+        # Insert after the source line, never inside an author sentence.
         tail = re.match(r"[ \t.,;:»”)*_]*(?=\n|$)", body[prev_end:])
         if start == end and (matched or explicit):
             partial = bool(re.search(r"(?:оятдан|oyatdan|аят[ауы]?\s*фрагмент|часть\s*аята|part\s+of\s+(?:the\s+)?verse|جزء\s+من\s+الآية)", prefix, re.I))
@@ -350,8 +349,11 @@ def prepare(text):
         if start < end and explicit:
             annotation = quran_verify.range_note(n, start, end, quote, verses, explicit=True)
             if annotation:
-                result.extend((tail[0], annotation))
-                prev_end += len(tail[0])
+                if tail is not None:
+                    result.extend((tail[0], annotation))
+                    prev_end += len(tail[0])
+                else:
+                    deferred[serial] = annotation
                 inline_count += 1
                 if not status.startswith(("совпадает с огласовками", "буквы совпадают")):
                     fallback_count += 1
