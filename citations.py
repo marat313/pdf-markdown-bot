@@ -118,7 +118,7 @@ NAME = r"(?:(?:аль?|ар|ас|аш|ат|ан|аз|ад|al|ar|as|ash|at|an|az|
 LABEL = r"(?:сураси(?:нинг)?|surasi(?:ning)?|сүрө(?:сү|сүнүн)?|сүре(?:сі|сінің)?|s[uü]resi|сура)"
 AY = r"(?:аят(?:ы|тар|ов|а)?|оят(?:лар(?:дан|ида)?|дан|ида|и)?|oyat(?:lar(?:dan|ida)?|dan|ida|i)?|ayahs?|verses?|âyet|ayet|الآي(?:ة|ات)|آية|آیه)"
 PREFIX = r"(?:сура|сүрө|сүре|surah?|sûre|سورة|سوره)"
-NUM = r"(?P<start>\d{1,3})(?:[ \t]*[-–—−][ \t]*(?P<end>\d{1,3}))?(?!\d)"
+NUM = r"(?P<start>\d{1,3})(?:(?:[ \t]*[-‑–—−][ \t]*|[ \t]*[-‑–]?(?:ояти?дан|oyati?dan)\s+)(?P<end>\d{1,3}))?(?!\d)"
 NAMED = re.compile(
     rf"(?<!\w)(?P<open>[(\[（]{S})?(?P<prefix>{PREFIX}\s+)?[«“\"]?(?P<name>Оли[ \t\n-]+имрон|Oli[ \t-]+imron|{NAME})[»”\"]?"
     rf"(?P<label>\s+{LABEL})?{S}(?P<sep>[,،:/：.]|(?<=\s)){S}(?P<verse>{AY}\s+)?{NUM}"
