@@ -64,7 +64,9 @@ class QualityV32(unittest.TestCase):
         ocr = Mock(return_value=(correct,90))
         result,n,attempts = raster_regions.recover_corrupt(raw,image,xml,ocr)
         self.assertEqual((n,attempts),(1,1))
-        self.assertEqual(result,raw.replace(src,correct))
+        # Unverified OCR is now a candidate, never a destructive replacement.
+        self.assertEqual(arabic_quality.strip_candidates(result),raw)
+        self.assertIn(correct,[arabic_quality.unpack_candidate(line) for line in result.splitlines()])
         self.assertLess(ocr.call_args.args[0].height,image.height)
         self.assertEqual(raster_regions.recover_corrupt(raw,image,xml,Mock(return_value=(correct[:-2],90))),(raw,0,1))
 
