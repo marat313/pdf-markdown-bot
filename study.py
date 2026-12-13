@@ -16,6 +16,7 @@ REF = re.compile(
 )
 CYR = re.compile("[А-Яа-яЁёҲҳЎўҒғҚқ]")
 AR = re.compile("[ء-غف-ي]")
+LAT = re.compile("[A-Za-zÀ-ɏ]")
 MIX = str.maketrans("aAceEoOpPxXyKMTBH", "аАсеЕоОрРхХуКМТВН")
 MARKER = "<!-- PdfScan:verification-v1 -->"
 
@@ -127,6 +128,48 @@ def assess(quote, verses):
     return "требуется сверка"
 
 
+def quote_candidates(before):
+    """Separate nearby Arabic passages; do not merge distant quotes or translations."""
+    blocks = []
+    current = []
+    for line in reversed(before.splitlines()):
+        line = line.strip()
+        if line.startswith("#"):
+            break
+        if line.startswith("<!-- PdfScan source page:"):
+            if current:
+                blocks.append(" ".join(reversed(current)))
+                current = []
+            continue
+        n = len(AR.findall(line))
+        other = len(CYR.findall(line)) + len(LAT.findall(line))
+        if n >= 3 and n >= max(3, other * 2):
+            current.append(line)
+        elif line and current:
+            blocks.append(" ".join(reversed(current)))
+            current = []
+        if len(blocks) >= 5:
+            break
+    if current and len(blocks) < 5:
+        blocks.append(" ".join(reversed(current)))
+    return blocks
+
+
+def choose_quote(before, verses):
+    candidates = quote_candidates(before)
+    if not candidates:
+        return ""
+    # Prefer strong literal evidence over position. Do not repair a damaged
+    # quote by replacing it with the reference verse.
+    for q in candidates:
+        if assess(q, verses).startswith(("совпадает с огласовками", "буквы совпадают")):
+            return q
+    for q in candidates:
+        if assess(q, verses).startswith("совпадает фрагмент"):
+            return q
+    return candidates[0]
+
+
 def unmatched(quote, verses, start):
     # Approximate alignment is used for warnings only. Each matching position
     # can support at most one verse, in source order.
@@ -194,16 +237,8 @@ def prepare(text):
             continue
         before = body[max(prev_end, m.start() - 3500) : m.start()]
         # A nearby passage is only a candidate, not evidence that the author cited it.
-        q = []
-        for line in reversed(before.splitlines()):
-            if line.startswith("#"):
-                break
-            if len(AR.findall(line)) >= 3 and len(CYR.findall(line)) < 6:
-                q.append(line)
-            elif q and line.strip():
-                break
-        quote = " ".join(reversed(q))
         verses = [db[n, i] for i in range(start, end + 1)]
+        quote = choose_quote(before, verses)
         status = assess(quote, verses)
         if start < end and quote:
             missing = unmatched(quote, verses, start)
