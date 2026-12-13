@@ -460,6 +460,7 @@ def convert_job(d, o, job):
         and (d.get("file_name") or "").lower().endswith(".pdf")
     )
     snapshot = None
+    unreadable_count = 0
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
@@ -505,7 +506,7 @@ def convert_job(d, o, job):
         job.attach(tick)
 
     def process():
-        nonlocal snapshot
+        nonlocal snapshot, unreadable_count
         global last
         if isinstance(d, list):
             with pdf.open() as out:
@@ -563,6 +564,7 @@ def convert_job(d, o, job):
                 )
                 times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
+                unreadable_count = sum(body.startswith("> ⚠ Страница PDF ") for _, body in parts)
                 text = engine.assemble(parts)
                 if progress.total and time.monotonic() - progress.started > 5:
                     stage("Страницы обработаны. Формирую файл…")
@@ -662,7 +664,7 @@ def convert_job(d, o, job):
         details = "\n".join(f"{key} — {value:.1f} с" for key, value in times.items())
         print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
         progress.edit(
-            "✅ Готово · 100% · "
+            (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else "✅ Готово · 100% · ")
             + duration(time.monotonic() - progress.started + times.get("Загрузка", 0))
             + "\n"
             + details
