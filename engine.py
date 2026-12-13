@@ -7,7 +7,7 @@ import pymupdf4llm as md
 
 TOKEN = os.getenv("BOT_TOKEN")
 OWNER = os.getenv("OWNER_ID", "").strip()
-CONVERTER_REV = b"adaptive-v3"
+CONVERTER_REV = b"adaptive-v3.1"
 
 
 class InputError(Exception):
@@ -136,7 +136,7 @@ class FragmentCache:
         area = clip or page.rect
         key = (page.number, tuple(area), bool(clip))
         if self.current != key:
-            scale = min(4 if clip else 3, 3800 / max(area.width, area.height, 1))
+            scale = min((5.5 if area.height < 95 else 4) if clip else 3, 3800 / max(area.width, area.height, 1))
             pix = page.get_pixmap(
                 matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
             )
@@ -158,7 +158,7 @@ class FragmentCache:
 def recognize(page, clip=None, lang=None, psm="6", png=None):
     if png is None:
         area = clip or page.rect
-        scale = min(4 if clip else 3, 3800 / max(area.width, area.height, 1))
+        scale = min((5.5 if area.height < 95 else 4) if clip else 3, 3800 / max(area.width, area.height, 1))
         pix = page.get_pixmap(
             matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
         )
