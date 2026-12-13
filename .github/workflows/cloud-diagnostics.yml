@@ -9,7 +9,7 @@ permissions:
   id-token: write
 jobs:
   diagnostics:
-    if: github.ref == 'refs/heads/performance-audit'
+    if: github.ref == 'refs/heads/performance-audit' && vars.PDFSCAN_WIF_PROVIDER != '' && vars.PDFSCAN_DIAGNOSTICS_SA != '' && vars.PDFSCAN_PROJECT != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
