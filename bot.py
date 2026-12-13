@@ -566,7 +566,7 @@ def convert_job(d, o, job):
                 times["Чтение PDF всего"] = time.monotonic() - started
                 counts["pages"] += len(parts)
                 unreadable_count = sum(body.startswith("> ⚠ Страница PDF ") for _, body in parts)
-                text = engine.assemble(parts, provenance=(o["mode"] == "ai" and fmt == "md"))
+                text = engine.assemble(parts, provenance=(o["mode"] in ("ai", "islam") and fmt == "md"))
                 if progress.total and time.monotonic() - progress.started > 5:
                     stage("Страницы обработаны. Формирую файл…")
             else:
@@ -630,7 +630,7 @@ def convert_job(d, o, job):
                 text = engine.footnotes(text)
                 note += " Только вероятные сноски."
             start_format = time.monotonic()
-            if o["mode"] == "ai" and fmt == "md" and op in ("book", "preview"):
+            if o["mode"] in ("ai", "islam") and fmt == "md" and op in ("book", "preview"):
                 text, summary = study.prepare(text)
                 note += " " + summary
                 if issues:
