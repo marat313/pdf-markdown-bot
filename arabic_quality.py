@@ -110,3 +110,42 @@ def reference_repair(source, candidate):
     import citations, checkrefs
     labelled=citations.label(candidate,checkrefs.ALIASES,checkrefs.LIMITS)
     return labelled!=candidate
+
+
+def literal_glyph_repair(source, candidate):
+    """Repair unknown glyphs only; every readable letter must remain unchanged.
+
+    Unlike a global OCR quality score, this compares each word in order.
+    A foreign glyph may encode a short Arabic ligature. It cannot authorize
+    replacement, deletion, or reordering of any known Arabic letter.
+    """
+    if not suitable(source, candidate):
+        return False
+    old, new = source.split(), candidate.split()
+    if len(old) != len(new):
+        return False
+    known = unknown = 0
+    for a, b in zip(old, new):
+        pattern = []
+        letters = 0
+        for raw in a:
+            if BAD.fullmatch(raw) or (raw.isalpha() and not arabic_count(raw)):
+                pattern.append(r"[\u0621-\u063a\u0641-\u064a]{1,3}")
+                unknown += 1
+                continue
+            for c in ud.normalize("NFKC", raw):
+                if AR.fullmatch(c):
+                    pattern.append(re.escape(c))
+                    known += 1
+                    letters += 1
+                elif ud.category(c).startswith("M") or c == "ـ":
+                    continue
+                else:
+                    pattern.append(re.escape(c))
+        if not letters and any(x.startswith("[") for x in pattern):
+            return False
+        value = "".join(c for c in ud.normalize("NFKC", b)
+                        if not ud.category(c).startswith("M") and c != "ـ")
+        if not re.fullmatch("".join(pattern), value):
+            return False
+    return unknown > 0 and known >= 2 * unknown
