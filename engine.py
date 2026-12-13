@@ -507,7 +507,9 @@ def process(
     if results is None:
         results = map(read, range(len(parts), len(indices)))
     else:
-        stats["step"] = f"{'Резерв · ' if safe else ''}{stats.get('workers', 1)} проц."
+        workers = stats.get("workers", 1)
+        stats["step"] = (("Резерв · 2 процесса" if safe else "Два процесса") if workers == 2
+                         else f"{'Резерв · ' if safe else ''}{workers} проц.")
         tick(len(parts), len(indices))
     stats["page_work_seconds"] = 0.0
     for n, row in enumerate(results, start=len(parts)):
