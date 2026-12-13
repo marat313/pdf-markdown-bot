@@ -263,8 +263,8 @@ import citations
 
 def number_references(text):
     try:
-        _, names = database()
-        text = citations.marked(text)
+        verses, names = database()
+        text = citations.heading_labels(citations.marked(text), verses)
     except (OSError, ValueError, ET.ParseError):
         names = ALIASES
     return citations.label(text, names, LIMITS)
