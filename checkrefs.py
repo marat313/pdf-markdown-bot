@@ -259,11 +259,13 @@ def check(text):
 
 
 import citations
+import tafsir_context
 
 
 def number_references(text):
     try:
         verses, names = database()
+        text = tafsir_context.label(text, verses, names, LIMITS)
         text = citations.heading_labels(citations.marked(text), verses)
     except (OSError, ValueError, ET.ParseError):
         names = ALIASES
