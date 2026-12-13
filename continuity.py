@@ -6,6 +6,7 @@ import re
 import math
 from collections import Counter, defaultdict
 from bisect import bisect_left, bisect_right
+import arabic_quality
 
 MARK = r"<!-- PdfScan source page: (\d+) -->"
 AR = re.compile(r"[\u0600-\u06ff\ufb50-\ufdff\ufe70-\ufefc]")
@@ -69,11 +70,15 @@ def clean_parts(parts):
             group = [s for edge, _, s in entries if edge == side]
             if not group:
                 continue
-            value = group[0] if side == "top" else group[-1]
-            if k := edge_key(value):
-                local[side, k].append(i)
-    for indices in local.values():
-        indices.sort()
+            # Learn local title variants with or without a printed number.
+            for value in group:
+                combined = EDGE_NUM.fullmatch(value)
+                if combined:
+                    value = combined[2] or combined[3]
+                if k := edge_key(value):
+                    local[side, k].append(i)
+    for key, indices in local.items():
+        local[key] = sorted(set(indices))
     threshold = max(4, math.ceil(len(parts)*.18))
     valid_offsets = {k for k, n in offsets.items() if n >= threshold}
     valid_titles = {k for k, n in titles.items() if n >= threshold}
@@ -92,11 +97,11 @@ def clean_parts(parts):
             if m and (side, int(m[1])-(i+1)) in valid_offsets:
                 # A solitary verse/footnote number adjacent to Arabic is not a margin.
                 near = [x.strip() for x in lines[max(0,j-2):j]+lines[j+1:j+3] if x.strip()]
-                if near and not AR.search(" ".join(near)) and not any(FOOT.match(x) for x in near):
+                if near and not any(arabic_quality.dominant(x) or re.search(r"[۝﴿﴾]", x) for x in near) and not any(FOOT.match(x) for x in near):
                     drop.add(j)
             elif combined:
                 value = combined[2] or combined[3]
-                if ((side, edge_key(value)) in valid_titles and
+                if (((side, edge_key(value)) in valid_titles or local_repeat(side, edge_key(value), i)) and
                     (side, int(combined[1] or combined[4])-(i+1)) in valid_offsets):
                     drop.add(j)
             elif (side, edge_key(s)) in valid_titles or local_repeat(side, edge_key(s), i):
@@ -107,7 +112,7 @@ def clean_parts(parts):
         removed += len(drop)
         body = "\n".join(x for j,x in enumerate(lines) if j not in drop)
         body, joined = join_single_words(body)
-        out.append((i, normalize_prose_spaces(body).strip()))
+        out.append((i, format_numbered_sections(normalize_prose_spaces(body)).strip()))
     return out, removed
 
 
@@ -190,4 +195,17 @@ def normalize_prose_spaces(body):
             # Leave leading indentation and Markdown's trailing hard-break alone.
             line = re.sub(r"(?<=\S)[ \t\u00a0]{2,}(?=\S)", " ", line)
         out.append(line)
+    return "\n".join(out)
+
+
+def format_numbered_sections(body):
+    """Promote explicitly numbered lessons/benefits/chapters, not verse or footnote numbers."""
+    heading=re.compile(r"(?i)^\s*(?:\*\*)?\d{1,4}\s*[-‑–. ]\s*(?:foyda|фойда|dars|дарс|bob|боб|fasl|фасл|lesson|chapter|глава|урок)(?:\*\*)?\s*$")
+    lines=body.splitlines()
+    out=[]
+    for line in lines:
+        if heading.fullmatch(line):
+            out.extend(("", "### "+line.strip().strip("*"), ""))
+        else:
+            out.append(line)
     return "\n".join(out)
