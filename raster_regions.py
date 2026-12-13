@@ -175,6 +175,6 @@ def recover_corrupt(raw, image, xml, recognize):
         attempted += 1
         candidate, score = recognize(crop,"ara",7 if crop.height < crop.width*.16 else 6)
         if score >= 65 and arabic_quality.suitable(source,candidate):
-            lines[keys.index(source)] = normalized(candidate)
+            lines[keys.index(source)] = arabic_quality.pack_candidate(lines[keys.index(source)],normalized(candidate))
             repaired += 1
     return "\n".join(lines), repaired, attempted
