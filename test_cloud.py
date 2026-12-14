@@ -48,6 +48,7 @@ class GoogleTests(unittest.TestCase):
             patch.object(bot, "counts", dict(done=0, failed=0, pages=0)),
             patch.object(bot, "state", bot.DEFAULT.copy()),
             patch.object(bot, "last", None),
+            patch.object(bot, "api", return_value={"message_id": 1}),
         ):
             ctx.start()
             self.addCleanup(ctx.stop)
