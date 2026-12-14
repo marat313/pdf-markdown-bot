@@ -48,10 +48,14 @@ class Progress:
         self.message_id = message_id
         self.processing = self.started = self.last = time.monotonic()
         self.total = 0
+        self.last_text = None
+        self.last_fallback = float("-inf")
 
     def edit(self, text):
         if not self.message_id:
             return False
+        if text == self.last_text:
+            return True
         try:
             api(
                 "editMessageText",
@@ -59,9 +63,33 @@ class Progress:
                 message_id=self.message_id,
                 text=text,
             )
+            self.last_text = text
             return True
-        except (requests.RequestException, ValueError, KeyError):
-            return False  # A missed update must never cancel conversion.
+        except (requests.RequestException, ValueError, KeyError) as exc:
+            # Log only the error class/status, never URLs, tokens or book text.
+            response = getattr(exc, "response", None)
+            code = response.status_code if response is not None else 0
+            print("Progress edit failed", type(exc).__name__, code, flush=True)
+            return False
+
+    def show(self, text, keys=None):
+        """One bounded fallback if editing a lost status message fails."""
+        if self.edit(text):
+            return True
+        now = time.monotonic()
+        if now - self.last_fallback < 15:
+            return False
+        self.last_fallback = now
+        try:
+            status = reply(text, keys if keys is not None else BUSY)
+            message_id = status.get("message_id")
+            if isinstance(message_id, int) and message_id > 0:
+                self.message_id = message_id
+                self.last_text = text
+                return True
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+            print("Progress notification unavailable", flush=True)
+        return False
 
     def page(self, done, total, info=None):
         now = time.monotonic()
@@ -77,7 +105,7 @@ class Progress:
             self.samples.append((done, now))
             while len(self.samples) > 2 and done - self.samples[1][0] >= 30:
                 self.samples.pop(0)
-        if done != total and done != start and now - self.last < 5 and getattr(self, "notified", False):
+        if done != total and now - self.last < 5 and getattr(self, "notified", False):
             return
         self.notified = True
         self.last = now
@@ -91,7 +119,7 @@ class Progress:
             eta = "Осталось примерно " + duration(remaining)
         if done == total:
             eta = "Подготавливаю результат…"
-        self.edit(
+        self.show(
             f"Обработка книги\n\n{'■' * blocks}{'□' * (10 - blocks)} {percent}%"
             f"\n{done} / {total} стр.\n\nПрошло: {duration(now - self.started)}"
             f"\n{eta}"
@@ -535,12 +563,7 @@ def convert_job(d, o, job):
     )
     # Reuse the gateway acknowledgement; older gateways may not provide one.
     progress = Progress(OWNER, getattr(job, "message_id", None))
-    if not progress.edit("PdfScan · " + job["status"]):
-        try:
-            status = reply("PdfScan · " + job["status"], BUSY)
-            progress.message_id = status.get("message_id")
-        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
-            print("Progress notification unavailable", flush=True)
+    progress.show("PdfScan · " + job["status"])
 
     live = d.live if large else {}
     times = {}
@@ -549,7 +572,7 @@ def convert_job(d, o, job):
 
     def stage(message):
         job["status"] = live["status"] = message
-        progress.edit(message)
+        progress.show(message)
 
     def tick(n, total, info=None):
         check()
@@ -760,9 +783,9 @@ def convert_job(d, o, job):
         live.update(status="Готово · результат в Telegram", end="ok")
         live.pop("backup", None)
         print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
-        progress.edit(
+        progress.show(
             (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else f"✅ Файл отправлен · проверить страниц: {quality_count} · " if quality_count else "✅ Готово · 100% · ")
-            + duration(time.monotonic() - progress.started + times.get("Загрузка", 0))
+            + duration(time.monotonic() - progress.started + times.get("Загрузка", 0)), HOME
         )
     except Cancelled:
         live.update(status="Остановлено", end="cancel")
