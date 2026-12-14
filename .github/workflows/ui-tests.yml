@@ -1,7 +1,7 @@
 name: PdfScan menu checks
 on:
   push:
-    branches: [ui-cleanup]
+    branches: [ui-cleanup, progress-feedback]
 permissions:
   contents: read
 jobs:
