@@ -769,7 +769,7 @@ def convert_job(d, o, job):
         )
         live.update(status=msg, end="error")
         progress.edit("⚠️ " + msg)
-        reply("Можно повторить загрузку.", HOME)
+        reply(msg + "\nМожно повторить загрузку.", HOME)
 
 
 def worker():
