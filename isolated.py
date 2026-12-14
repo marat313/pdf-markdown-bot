@@ -111,6 +111,9 @@ def monitor(args, folder, tick, check, stage):
             if failure.exists():
                 print("PDF error", stage, json.loads(failure.read_text()), flush=True)
                 failure.unlink()
+            if last:
+                fields = ("workers", "ocr", "issues", "ocr_calls", "ocr_reuse", "tesseract_s", "raster_s", "extract_s", "prep", "rescued", "slowest_ocr_s", "slowest_page")
+                print("PDF timing stage=pages", *(f"{k}={round(last[2].get(k, 0), 3)}" for k in fields), flush=True)
             print("PDF", stage, "exit", proc.returncode, "progress", last, flush=True)
             return proc.returncode
         finally:

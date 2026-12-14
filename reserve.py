@@ -183,7 +183,7 @@ def process(path, opt, tick, previous, save, metrics):
             return reader(n)
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            result = convert(pipeline.ordered(pool, start, len(idx), page, window=workers * 2))
+            result = convert(pipeline.ordered(pool, start, len(idx), page, window=workers * 32))
     else:
         result = convert()
     result[1] += " Poppler · сверь арабские цитаты и изображения с оригиналом."

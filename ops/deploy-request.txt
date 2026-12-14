@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.3 plus optional aicheck: disabled by default, bounded image-only review, no API credentials or permission changes, require full regression pass
+Resilient scheduling, OCR timing, reference validation, cloud outcomes. Preserve current resources.

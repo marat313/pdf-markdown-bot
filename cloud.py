@@ -119,6 +119,9 @@ class Gateway:
 
     def status(self, job):
         state = self.store.get(job + "/status", {})
+        if (state and not state.get("end") and self.store.get(job + "/launch-error")
+                and not self.store.get(job + "/claimed")):
+            return dict(status="Запуск не подтверждён. Проверь /status.", end="error")
         if not state.get("end") and time.time() - state.get("at", time.time()) > 8100:
             return dict(
                 status="Время задания истекло. Отправь книгу ещё раз.", end="error"
@@ -127,7 +130,7 @@ class Gateway:
 
     def submit(self, job, request):
         if self.store.get(job + "/claimed") or not self.store.put(
-            job + "/request", request, once=True
+            job + "/request", dict(request, queued_at=time.time()), once=True
         ):
             return
         self.store.put("latest", job)
@@ -137,11 +140,15 @@ class Gateway:
         try:
             self.start(job)
         except Exception:
-            self.store.put(
-                job + "/status",
-                dict(status="Запуск не подтверждён. Проверь /status.", end="error"),
-            )
-            raise
+            # Lost HTTP acknowledgement: a worker might already own the request.
+            # Keep request immutable; duplicate executions contend for one claim.
+            if not self.store.get(job + "/claimed"):
+                try:
+                    self.start(job)
+                except Exception:
+                    if not self.store.get(job + "/claimed"):
+                        self.store.put(job + "/launch-error", True)
+                        raise
 
     def enqueue(self, d, opts):
         self.submit(self.update, dict(document=d, opts=opts))
@@ -192,7 +199,7 @@ class Gateway:
         state = self.status(job)
         if state:
             return 200, json.dumps(
-                dict(queued=True, cloud=True, **state)
+                dict(queued=state.get("end") not in ("invalid", "error", "cancel"), cloud=True, **state)
             ) if action == "state" else "OK"
         link = self.store.get(prefix + "link")
         if (
@@ -241,7 +248,11 @@ class Gateway:
             < (total + uploads.CHUNK - 1) // uploads.CHUNK
         ):
             return 202, "OK"
-        self.submit(job, dict(opts=link["opts"], file=info))
+        try:
+            elapsed = min(1800, max(0, int(headers.get("X-Elapsed-Ms", "0")) / 1000))
+        except ValueError:
+            elapsed = 0
+        self.submit(job, dict(opts=link["opts"], file=info, upload_s=elapsed))
         return 200, "OK"
 
     def receive(self, h):
@@ -303,6 +314,8 @@ def worker(store, job):
     req = store.get(prefix + "request")
     if not req or not store.put(prefix + "claimed", True, once=True):
         return
+    if "queued_at" in req:
+        print(f"PDF timing stage=queue seconds={max(0,time.time()-req['queued_at']):.2f}", flush=True)
     info = req.get("file")
     opts = req["opts"]
     state = dict(status="Задание прервано. Проверь PDF.", end="error")
@@ -315,6 +328,9 @@ def worker(store, job):
                 path = Path(tmp) / "input.pdf"
                 download(store, prefix, info, path)
                 doc = uploads.Book(path, info["name"])
+                if req.get("upload_s"):
+                    doc.live["elapsed"] = req["upload_s"]
+                    print(f"PDF timing stage=client_before_final_part seconds={req['upload_s']:.2f}", flush=True)
             else:
                 doc = req["document"]
             progress = Progress(store, prefix)
@@ -334,18 +350,28 @@ def worker(store, job):
 
                 progress.attach = attach
             started = time.monotonic()
+            import perf
+            baseline_cpu = perf.usage()[0]
             try:
                 bot.convert_job(doc, opts, progress)
             finally:
+                cpu, peak = perf.usage()
+                print(f"PDF timing stage=resources cpu_seconds={cpu-baseline_cpu:.2f} max_process_kib={peak}", flush=True)
                 print(f"PDF timing stage=conversion_and_send seconds={time.monotonic()-started:.2f}", flush=True)
-            if info and (bot.counts["done"] or bot.stop.is_set()):
-                store.remove(checkpoint)
-            if bot.counts["done"]:
-                state = dict(status="Готово · результат в Telegram", end="ok")
-                if bot.last:
+            outcome = progress.get("outcome", "error")
+            if outcome in ("ok", "partial"):
+                state = dict(status="Готово · результат в Telegram" if outcome == "ok" else
+                             f"Файл отправлен · без текста страниц — {progress['missing']}", end=outcome)
+                if info:
+                    store.remove("previous")
+                elif bot.last:
                     store.put("previous", bot.last)
-            elif bot.stop.is_set():
+            elif outcome == "cancel":
                 state = dict(status="Остановлено", end="cancel")
+            else:
+                state = dict(status=progress.get("reason", "Ошибка обработки."), end=outcome)
+            if info and outcome in ("ok", "partial", "cancel"):
+                store.remove(checkpoint)
     except Exception as exc:
         print("Worker", type(exc).__name__)
         bot.reply("Ошибка задания Google Cloud. Проверь /status.")
@@ -356,6 +382,9 @@ def worker(store, job):
             for pos in range(0, info["total"], uploads.CHUNK):
                 store.remove(prefix + "part/" + str(pos))
         store.remove(prefix + "request")
+    print("PDF outcome", state["end"], flush=True)
+    if state["end"] == "error":
+        raise RuntimeError("Conversion or delivery failed")
 
 
 def main():

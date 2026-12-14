@@ -44,6 +44,7 @@ async function follow(){
  go.textContent='Загружено';bar.value=100;
  for(;;){
   const s=await state();
+  if(s.cloud && s.end){msg.textContent=s.status;return}
   if(s.cloud && s.queued){msg.textContent=s.status+' · Можно закрыть вкладку. Результат придёт в Telegram.';return}
   if(!s.queued)throw Error('Повтори загрузку.');
   if(s.data){
@@ -75,7 +76,7 @@ go.onclick=async()=>{
   }
   uid=await sha(new TextEncoder().encode(parts.map(p=>p.hash).join('')));
   const status=await state();
-  if(status.queued)return await follow();
+  if(status.queued||status.cloud&&status.end)return await follow();
   const saved=status.cloud?null:await storage();
   if(saved){
    const backup=Uint8Array.from(atob(saved.data),c=>c.charCodeAt(0));
@@ -90,7 +91,7 @@ go.onclick=async()=>{
   const initial=file.size-todo.reduce((n,p)=>n+p.blob.size,0);
   let done=initial,start=performance.now(),queued=false,failed;
   async function send(p){
-   const r=await request({'X-Size':String(file.size),'X-Name':encodeURIComponent(file.name),'X-Offset':String(p.offset),'X-Digest':p.hash},p.blob);
+   const r=await request({'X-Elapsed-Ms':String(Math.round(performance.now()-start)),'X-Size':String(file.size),'X-Name':encodeURIComponent(file.name),'X-Offset':String(p.offset),'X-Digest':p.hash},p.blob);
    if(r.status===200)queued=true;
    done+=p.blob.size;
    const rate=(done-initial)*1000/Math.max(1,performance.now()-start);

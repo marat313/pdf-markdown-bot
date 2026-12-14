@@ -120,11 +120,13 @@ def assess(quote, verses):
     if not quote:
         return "нет привязанного арабского фрагмента"
     full = " ".join(verses)
-    if compact(quote) == compact(full):
-        return "совпадает с огласовками без учёта пробелов"
+    if " ".join(ud.normalize("NFC", quote).split()) == " ".join(ud.normalize("NFC", full).split()):
+        return "совпадает с огласовками с сохранением границ слов"
     found, method = quran_verify.matched_excerpt(quote, full)
     if method == "rtl":
         return "совпадает после исправления порядка RTL"
+    if found and quran_verify.words(quote) != quran_verify.words(found):
+        return "требуется сверка границ слов"
     if found == full:
         return "буквы совпадают, знаки или огласовки различаются"
     if found:
@@ -293,6 +295,8 @@ def prepare(text):
         if not (
             0 < n < len(checkrefs.LIMITS) and 1 <= start <= end <= checkrefs.LIMITS[n]
         ):
+            if m[4]:
+                counts["invalid_number"] += 1
             continue
         if not db:
             continue
@@ -301,12 +305,19 @@ def prepare(text):
             continue
         before = body[max(prev_end, m.start() - 3500) : m.start()]
         # A nearby passage is only a candidate, not evidence that the author cited it.
+        if any((n, i) not in db for i in range(start, end+1)):
+            counts["skipped"] += 1
+            continue
         verses = [db[n, i] for i in range(start, end + 1)]
         prefix = body[max(0, m.start() - 180):m.start()]
         key = f"{n}:{start}" + (f"–{end}" if start != end else "")
         explicit = bool(m[4]) or citations.label(prefix, names, checkrefs.LIMITS).rstrip().endswith(f"[{key}]")
         quote = choose_quote(before, verses, allow_alternative=explicit)
         status = assess(quote, verses)
+        target, _ = quran_verify.matched_excerpt(quote, " ".join(verses))
+        detail = quran_verify.differences(quote, target) if target else ""
+        if detail:
+            status += ". " + detail
         from_ocr = bool(quote and quote not in quote_candidates(before))
         if from_ocr:
             accepted_ocr += 1
@@ -325,7 +336,7 @@ def prepare(text):
             (
                 body[prev_end : m.end()],
                 f" ⟦Q{serial}"
-                + ("?" if status.startswith(("требуется", "нет ")) else "")
+                + ("?" if detail or status.startswith(("требуется", "нет ")) else "")
                 + "⟧",
             )
         )
@@ -383,6 +394,8 @@ def prepare(text):
         notes.append(f"Вариантов OCR подтверждено по указанным аятам — {accepted_ocr}.")
     if inferred:
         notes.append(f"Найдено уникальных буквенных совпадений без ссылки — {len(inferred)}. Это кандидаты, не подтверждение цитирования.")
+    if counts["invalid_number"]:
+        notes.append(f"Ссылок вне диапазона сур или аятов — {counts['invalid_number']}. Сверить номера с оригиналом.")
     if counts["skipped"]:
         notes.append(f"Пропущено ссылок из-за лимита — {counts['skipped']}.")
     suspicious = sum(reading.noise(l) > 0 for l in body.splitlines() if AR.search(l))

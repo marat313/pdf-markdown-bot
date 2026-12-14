@@ -102,3 +102,28 @@ def range_note(n, start, end, quote, verses, explicit=False):
     for i, verse in enumerate(verses,start):
         lines.extend((">",f"> **{n}:{i}** {verse}"))
     return "\n\n" + "\n".join(lines) + "\n\n"
+
+
+def words(text):
+    return [word for token in text.split() if (word := key(token))]
+
+
+def differences(quote, target):
+    """Report differences, never supply replacement text."""
+    def marks(text):
+        result = []
+        for c in ud.normalize("NFC", text):
+            if key(c):
+                result.append([])
+            elif ud.category(c).startswith("M") and result:
+                result[-1].append(c)
+        return result
+
+    issues = []
+    if words(quote) != words(target):
+        issues.append("сверить границы или порядок слов")
+    if marks(quote) != marks(target):
+        issues.append("различаются огласовки или надстрочные знаки")
+    if not issues and ud.normalize("NFC", "".join(quote.split())) != ud.normalize("NFC", "".join(target.split())):
+        issues.append("различается написание или пунктуация")
+    return ", ".join(issues)

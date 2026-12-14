@@ -54,6 +54,7 @@ class GoogleTests(unittest.TestCase):
         self.token = self.g.issue(bot.DEFAULT)
 
     def test_cloud_upload(self):
+        self.store.put("previous", [{"file_name": "old.pdf"}, bot.DEFAULT, [1]])
         data = document(12)
         with patch.object(uploads, "CHUNK", len(data) // 3 + 1):
             chunks = [
@@ -101,6 +102,7 @@ class GoogleTests(unittest.TestCase):
             self.assertEqual(files[0][0], "test.md")
             self.assertIn(b"Chapter 12", files[0][1])
             self.assertEqual(again.status(self.jobs[0])["end"], "ok")
+            self.assertIsNone(self.store.get("previous"))
             self.assertFalse(
                 any(
                     "/part/" in k or k.startswith("backup/")
@@ -156,3 +158,27 @@ class GoogleTests(unittest.TestCase):
                 ],
                 "PDFSCAN_ID",
             )
+
+    def test_technical_failure_is_visible_to_cloud(self):
+        job = "e" * 32
+        self.g.submit(job, dict(opts=bot.DEFAULT, document={"file_name":"input.pdf"}))
+        with patch.object(bot, "api", return_value={"message_id":1}), \
+             patch.object(bot, "fetch", side_effect=RuntimeError("test")):
+            with self.assertRaisesRegex(RuntimeError, "delivery failed"):
+                cloud.worker(self.store, job)
+        self.assertEqual(self.g.status(job)["end"], "error")
+
+    def test_launch_timeout_does_not_duplicate_delivery(self):
+        job = "a" * 32
+        def uncertain(key):
+            self.jobs.append(key)
+            if len(self.jobs) == 1:
+                raise TimeoutError()
+        self.g.start = uncertain
+        self.g.submit(job, dict(opts=bot.DEFAULT, document={"file_name":"input.pdf"}))
+        self.assertEqual(self.jobs, [job, job])
+        with patch.object(bot, "api", return_value={"message_id":1}) as api, \
+             patch.object(bot, "fetch", return_value=document()):
+            for key in self.jobs:
+                cloud.worker(self.store, key)
+            self.assertEqual(sum(c.args[0]=="sendDocument" for c in api.call_args_list), 1)

@@ -1,5 +1,6 @@
 """One bounded raster at a time. Never apply thresholding to the PDF itself."""
 
+import perf
 import re, subprocess, statistics, hashlib
 from collections import defaultdict
 from PIL import Image, ImageOps
@@ -41,13 +42,7 @@ def run(image, args, timeout=70):
 
     buf = io.BytesIO()
     image.save(buf, format="PNG", dpi=(300, 300), compress_level=1)
-    return subprocess.run(
-        ["tesseract", "stdin", "stdout", *args],
-        input=buf.getvalue(),
-        capture_output=True,
-        check=True,
-        timeout=timeout,
-    ).stdout
+    return perf.recognize(buf.getvalue(), args, timeout)
 
 
 def prep(im, arabic=False):
@@ -198,7 +193,7 @@ def read(im, lang, psm):
 
 def raster(page, scale):
     s = min(scale, 3500 / max(page.rect.width, page.rect.height, 1))
-    pix = page.get_pixmap(matrix=pdf.Matrix(s, s), colorspace=pdf.csGRAY)
+    pix = perf.measure("raster_s", page.get_pixmap, matrix=pdf.Matrix(s, s), colorspace=pdf.csGRAY)
     return Image.frombytes("L", (pix.width, pix.height), pix.samples)
 
 

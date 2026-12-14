@@ -1,1 +1,1 @@
-Read-only diagnostic request: inspect completed 61 MB book conversion and checkpoint recovery after latest deployment.
+Read worker timings and web image for release compatibility; numeric fields only.

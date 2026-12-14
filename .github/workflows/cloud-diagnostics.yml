@@ -13,13 +13,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: google-github-actions/auth@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           workload_identity_provider: projects/193340646286/locations/global/workloadIdentityPools/pdfscan-github-diag/providers/github
           service_account: pdfscan-diagnostics@optical-metric-517623-u5.iam.gserviceaccount.com
           project_id: optical-metric-517623-u5
-      - uses: google-github-actions/setup-gcloud@v3
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
       - name: Read configuration and recent timings
         env:
           PROJECT: optical-metric-517623-u5
@@ -27,7 +29,6 @@ jobs:
           set -euo pipefail
           gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region=us-central1 --format='yaml(spec.template.spec.template.spec.containers[0].resources,spec.template.spec.template.spec.containers[0].image,spec.template.spec.parallelism,spec.template.spec.taskCount)'
           gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region=us-central1 --format=json | python -c 'import json,sys; d=json.load(sys.stdin)["spec"]["template"]["spec"]["template"]["spec"]; print("serviceAccount:",d.get("serviceAccountName")); print("workers:",next((e.get("value") for e in d["containers"][0].get("env",[]) if e["name"]=="PDFSCAN_WORKERS"),"unset"))'
-          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region=us-central1 --limit=5
-          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region=us-central1 --format=json | python -c 'import json,sys; print(json.dumps([{"name":r["metadata"]["name"],"status":{k:v for k,v in r.get("status",{}).items() if k in ("completionTime","runningCount","failedCount","cancelledCount","succeededCount","conditions","startTime")},"taskCount":r.get("spec",{}).get("taskCount")} for r in json.load(sys.stdin)],ensure_ascii=False))'
-          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="pdfscan-worker" AND (textPayload:"PDF timing stage=" OR textPayload:"PDF error" OR textPayload:"Done" OR textPayload:"progress")' --project="$PROJECT" --freshness=24h --limit=50 --format='table(timestamp,textPayload)'
-          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="pdfscan-worker" AND (severity>=ERROR OR textPayload:"Traceback" OR textPayload:"BrokenProcessPool" OR textPayload:"Memory" OR textPayload:"exit")' --project="$PROJECT" --freshness=24h --limit=80 --format='table(timestamp, severity, textPayload)'
+          gcloud run services describe pdfscan-web --project="$PROJECT" --region=us-central1 --format='value(spec.template.spec.containers[0].image,status.latestReadyRevisionName)'
+          gcloud run jobs executions list --job=pdfscan-worker --project="$PROJECT" --region=us-central1 --limit=5 --format='table(metadata.name,status.startTime,status.completionTime,status.failedCount,status.succeededCount)'
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="pdfscan-worker" AND (textPayload:"PDF timing stage=" OR textPayload:"PDF error" OR textPayload:"PDF outcome" OR severity>=ERROR)' --project="$PROJECT" --freshness=24h --limit=100 --format=json | python ops/safe_metrics.py

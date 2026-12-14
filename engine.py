@@ -1,3 +1,4 @@
+import perf
 import os, re, subprocess, hashlib, time
 import reading
 import adaptive
@@ -147,7 +148,7 @@ class FragmentCache:
         key = (page.number, tuple(area), bool(clip))
         if self.current != key:
             scale = min((5.5 if area.height < 95 else 4) if clip else 3, 3800 / max(area.width, area.height, 1))
-            pix = page.get_pixmap(
+            pix = perf.measure("raster_s", page.get_pixmap,
                 matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
             )
             self.png = pix.tobytes("png")
@@ -169,25 +170,14 @@ def recognize(page, clip=None, lang=None, psm="6", png=None):
     if png is None:
         area = clip or page.rect
         scale = min((5.5 if area.height < 95 else 4) if clip else 3, 3800 / max(area.width, area.height, 1))
-        pix = page.get_pixmap(
+        pix = perf.measure("raster_s", page.get_pixmap,
             matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY, clip=clip
         )
         png = pix.tobytes("png")
-    result = subprocess.run(
-        [
-            "tesseract",
-            "stdin",
-            "stdout",
-            "-l",
-            lang or os.getenv("OCR_LANG", "rus+eng+ara"),
-        ]
-        + (["--psm", psm] if clip else []),
-        input=png,
-        capture_output=True,
-        check=True,
-        timeout=90,
-    )
-    return result.stdout.decode().strip()
+    args = ["-l", lang or os.getenv("OCR_LANG", "rus+eng+ara")]
+    if clip:
+        args += ["--psm", psm]
+    return perf.recognize(png, args, 90).decode().strip()
 
 
 from collections import Counter
@@ -290,15 +280,9 @@ def problems(body):
     return flags
 
 
-def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
-    """Own all PDF objects and OCR caches inside one process."""
-    fragments = FragmentCache()
-    samples = {}
-    edge_cache = {}
-
+def preflight(doc, indices, opt, safe):
     mode = opt["mode"]
-    deep = mode in ("max", "islam")
-    lang = opt["lang"]
+    edge_cache = {}
     repeated = Counter()
     geometric_edges = set()
     if not safe and mode not in ("fast", "ocr"):
@@ -313,14 +297,30 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
     margins = {
         k for k, v in repeated.items() if v >= max(3, min(40, len(indices)) * 0.45)
     }
-    headers = False if safe else None
     samples = {} if safe else {i: doc[i].get_text().strip() for i in indices[:8]}
     digital_book = len(indices) > 8 and sum(map(bool, samples.values())) >= 5
     hints = Counter(vision.language(t) for t in samples.values() if len(t) > 60)
     hint = next((lang for lang, n in hints.most_common(1) if n >= 4), None)
 
+    return edge_cache, margins, geometric_edges, samples, digital_book, hint
+
+
+def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None, prepared=None):
+    """Own all PDF objects and OCR caches inside one process."""
+    fragments = FragmentCache()
+    perf.begin()
+
+    mode = opt["mode"]
+    deep = mode in ("max", "islam")
+    lang = opt["lang"]
+    headers = False if safe else None
+    edge_cache, margins, geometric_edges, samples, digital_book, hint = (
+        prepared if prepared is not None else preflight(doc, indices, opt, safe)
+    )
+
     def read(n):
         nonlocal headers
+        baseline = perf.counters()
         i = indices[n]
         scans = joins = removed = 0
         sources = []
@@ -337,7 +337,7 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
         else:
             page = doc[i]
             fragments.current = None
-            raw = samples[i] if i in samples else page.get_text().strip()
+            raw = samples[i] if i in samples else perf.measure("extract_s", page.get_text).strip()
             stats["step"] = "OCR" if mode == "ocr" or not raw else "Текст и вёрстка"
             tick(n, len(indices))
             body = raw
@@ -476,6 +476,7 @@ def prepare_reader(doc, indices, opt, tick, stats, safe=False, alternate=None):
             sources,
             fragments.hits - before,
             time.monotonic() - started,
+            dict(perf.counters() - baseline),
         )
 
     return read
@@ -521,7 +522,7 @@ def process(
         )
     stats.update(
         start=len(parts),
-        prep=round(time.monotonic() - started, 2),
+        prep=round(stats.get("preflight_s", 0) + time.monotonic() - started, 2),
         ocr=scans,
         issues=len(issues),
         hits=0,
@@ -536,7 +537,12 @@ def process(
         tick(len(parts), len(indices))
     stats["page_work_seconds"] = 0.0
     for n, row in enumerate(results, start=len(parts)):
-        i, body, flags, num, joined, dropped, src, hits, elapsed = row
+        i, body, flags, num, joined, dropped, src, hits, elapsed, *extra = row
+        if extra:
+            for field, value in extra[0].items():
+                stats[field] = stats.get(field, 0) + value
+            if extra[0].get("tesseract_s", 0) > stats.get("slowest_ocr_s", 0):
+                stats.update(slowest_ocr_s=extra[0]["tesseract_s"], slowest_page=i+1)
         if indices[n] != i:
             raise InputError("Нарушена последовательность страниц.")
         scans += num
@@ -559,7 +565,7 @@ def process(
         if num:
             stats["ocr_time"] += elapsed
         stats.update(ocr=scans, issues=len(issues), hits=stats["hits"] + hits)
-        if save and ((n + 1) % 10 == 0 or n + 1 == len(indices) or (safe and n < 10)):
+        if save and ((n + 1) % 10 == 0 or n + 1 == len(indices) or (safe and n < 10) or (extra and extra[0].get("rescued"))):
             save(
                 dict(
                     parts=parts,

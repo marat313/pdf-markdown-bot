@@ -503,8 +503,8 @@ def convert_job(d, o, job):
 
     live = d.live if large else {}
     times = {}
-    if large:
-        times["Загрузка"] = live.get("elapsed", 0)
+    if large and "elapsed" in live:
+        times["Загрузка"] = live["elapsed"]
 
     def stage(message):
         job["status"] = live["status"] = message
@@ -562,7 +562,10 @@ def convert_job(d, o, job):
             source = transport.book_path(d, api)
             times["Получение из Telegram"] = time.monotonic() - progress.started
             snapshot = transport.attach_checkpoint(source, o, tick, check)
+        transfer = time.monotonic()
         data = None if source else fetch(d)
+        if not source:
+            times["Получение из Telegram"] = time.monotonic() - transfer
         filename = d.name if large else (d.get("file_name") or "book.pdf")
         name = re.sub(r"[^\w .-]", "_", Path(filename).stem)[:85] or "book"
         ext = Path(filename).suffix.lower()[1:]
@@ -715,6 +718,7 @@ def convert_job(d, o, job):
                 snapshot.unlink(missing_ok=True)
             except OSError:
                 print("Checkpoint cleanup deferred")
+        job.update(outcome="partial" if unreadable_count else "ok", missing=unreadable_count)
         counts["done"] += 1
         live.update(status="Готово · результат в Telegram", end="ok")
         live.pop("backup", None)
@@ -727,6 +731,7 @@ def convert_job(d, o, job):
             + details
         )
     except Cancelled:
+        job.update(outcome="cancel")
         live.update(status="Остановлено", end="cancel")
         progress.edit("Остановлено. " + job["status"])
     except Exception as exc:
@@ -739,6 +744,8 @@ def convert_job(d, o, job):
             and re.match("[А-Я]", str(exc))
             else "Не удалось обработать файл. Проверь формат или пришли меньшую часть."
         )
+        if "outcome" not in job:
+            job.update(outcome="invalid" if isinstance(exc, InputError) else "error", reason=msg)
         live.update(status=msg, end="error")
         if not progress.edit("⚠️ " + msg):
             reply(msg)

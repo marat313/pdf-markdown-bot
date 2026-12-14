@@ -48,5 +48,21 @@ jobs:
           gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
           docker tag pdfscan-test "$IMAGE"
           docker push "$IMAGE"
-          gcloud run jobs update pdfscan-worker --project="$PROJECT" --region="$REGION" --image="$IMAGE" --cpu=4 --memory=8Gi --update-env-vars=PDFSCAN_WORKERS=4
-          gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format='yaml(spec.template.spec.template.spec.containers[0].image,spec.template.spec.template.spec.containers[0].resources)'
+          describe_image() {
+            gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format='value(spec.template.spec.template.spec.containers[0].image)'
+          }
+          [[ "$(describe_image)" == "$OLD" ]]
+          update_image() {
+            gcloud run jobs update pdfscan-worker --project="$PROJECT" --region="$REGION" --image="$1"
+          }
+          rollback() {
+            if [[ "$(describe_image)" == "$IMAGE" ]]; then
+              echo "Restoring previous image"
+              update_image "$OLD"
+              [[ "$(describe_image)" == "$OLD" ]]
+            fi
+          }
+          trap rollback ERR
+          update_image "$IMAGE"
+          gcloud run jobs describe pdfscan-worker --project="$PROJECT" --region="$REGION" --format=json | python ops/verify_job.py "$IMAGE"
+          trap - ERR
