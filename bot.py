@@ -374,7 +374,7 @@ def dispatch(m):
             stop.set()
             return reply("Отмена запрошена.", BUSY)
         merge.clear()
-        state.update(op="book",ai_check=False)
+        state.update(op="book", spec="", ai_check=False)
         waiting = False
         return reply("Нет активной конвертации. Выбор инструмента отменён.", HOME)
     if text == "/clear":
@@ -387,7 +387,8 @@ def dispatch(m):
             except queue.Empty:
                 break
         merge.clear()
-        state.update(op="book",ai_check=False)
+        state.update(op="book", spec="", ai_check=False)
+        waiting = False
         return reply("Очередь очищена.", HOME)
     if text in ["/start", "/help", "Меню", "/menu", "Сброс", "/reset"]:
         waiting = False
@@ -401,7 +402,7 @@ def dispatch(m):
         return reply(
             f"{summary}\nВ очереди — {pending.qsize()}. С запуска готово — {counts['done']}, страниц — {counts['pages']}, ошибок — {counts['failed']}.\n"
             + options(),
-            HOME,
+            BUSY if job else HOME,
         )
     if text == "Настройки":
         return reply(
@@ -504,7 +505,8 @@ def dispatch(m):
         state.update(op="book", spec="", ai_check=False)
         waiting = False
         return
-    return reply(options() + "\nПришли файл.", HOME)
+    waiting = False
+    return reply(options() + "\n\nПришли файл.", HOME)
 
 
 import continuity
@@ -754,7 +756,7 @@ def convert_job(d, o, job):
     except Cancelled:
         live.update(status="Остановлено", end="cancel")
         progress.edit("Обработка отменена.")
-        reply("Можно отправить другую книгу.", HOME)
+        reply("Остановлено. Можно отправить другую книгу.", HOME)
     except Exception as exc:
         counts["failed"] += 1
         print("Job", type(exc).__name__)
