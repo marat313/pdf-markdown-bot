@@ -40,6 +40,7 @@ class FeedbackTests(unittest.TestCase):
         def start(key):
             self.assertEqual(self.api.call_args.args[0], "sendMessage")
             self.assertIn("Файл принят", self.api.call_args.kwargs["text"])
+            self.assertNotIn("reply_markup", self.api.call_args.kwargs)
             self.assertEqual(self.store.get(key+"/notice")["message_id"],77)
             self.jobs.append(key)
         self.gateway.start = start
@@ -113,3 +114,49 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(len(edits),2)
         self.assertIn("100%",edits[-1])
         self.assertIn("Подготавливаю результат",edits[-1])
+
+
+    def test_telegram_reply_keyboard_messages_cannot_be_edited(self):
+        # Model the actual Telegram Bot API restriction missed by the old mock.
+        messages={}
+        edits=[]
+        def telegram(method, **kw):
+            if method=="sendMessage":
+                mid=len(messages)+1
+                messages[mid]=kw
+                return {"message_id":mid}
+            if method=="editMessageText":
+                sent=messages[kw["message_id"]]
+                if "keyboard" in __import__("json").loads(sent.get("reply_markup","{}")):
+                    raise requests.HTTPError("message can't be edited")
+                edits.append(kw["text"])
+            return {"message_id":99}
+        self.api.side_effect=telegram
+        job="e"*32
+        self.gateway.submit(job,self.request())
+        def convert(source,data,opts,tick,check,stage):
+            tick(0,2,{})
+            tick(2,2,{})
+            self.assertIn("100%",self.store.get(job+"/status")["status"])
+            return [(0,"Chapter 1"),(1,"Chapter 2")],"test","",[],[]
+        with patch.object(bot,"fetch",return_value=document(2)), \
+             patch.object(bot.isolated,"convert",side_effect=convert):
+            cloud.worker(self.store,job)
+        self.assertEqual(len(messages),1)
+        self.assertNotIn("reply_markup",messages[1])
+        self.assertTrue(any("100%" in t for t in edits))
+        self.assertTrue(any("Отправляю готовый файл" in t for t in edits))
+        self.assertIn("Готово",edits[-1])
+        self.assertEqual(self.store.get(job+"/status")["end"],"ok")
+
+    def test_stage_and_terminal_status_force_refresh(self):
+        job="f"*32
+        p=cloud.Progress(self.store,job+"/")
+        with patch.object(cloud.time,"monotonic",return_value=100):
+            p.set_status("353 из 533 · 66%")
+            p.set_status("400 из 533 · 75%")
+            self.assertIn("66%",self.store.get(job+"/status")["status"])
+            p.set_status("533 из 533 · 100%",force=True)
+            self.assertIn("100%",self.store.get(job+"/status")["status"])
+            p.set_status("Отправляю готовый файл…",force=True)
+            self.assertIn("Отправляю",self.store.get(job+"/status")["status"])
