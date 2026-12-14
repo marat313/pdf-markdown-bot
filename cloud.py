@@ -134,6 +134,16 @@ class Gateway:
         self.store.put(
             job + "/status", dict(status="В очереди Google Cloud", at=time.time())
         )
+        # Acknowledge the accepted request before the potentially slow Cloud Run launch.
+        # Notification failure must not block an already persisted conversion.
+        message_id = None
+        try:
+            notice = bot.reply("Файл принят.\nЗапускаю обработку…", bot.BUSY)
+            message_id = notice.get("message_id")
+            if isinstance(message_id, int) and message_id > 0:
+                self.store.put(job + "/notice", dict(message_id=message_id))
+        except Exception as exc:
+            print("Queue notification", type(exc).__name__, flush=True)
         try:
             self.start(job)
         except Exception:
@@ -141,6 +151,8 @@ class Gateway:
                 job + "/status",
                 dict(status="Запуск не подтверждён. Проверь /status.", end="error"),
             )
+            if isinstance(message_id, int) and message_id > 0:
+                bot.Progress(bot.OWNER, message_id).edit("Запуск не подтверждён. Проверь статус.")
             raise
 
     def enqueue(self, d, opts):
@@ -320,18 +332,32 @@ def worker(store, job):
     info = req.get("file")
     opts = req["opts"]
     state = dict(status="Задание прервано. Проверь PDF.", end="error")
+    progress = Progress(store, prefix)
+    progress.message_id = None
     try:
+        try:
+            notice = store.get(prefix + "notice", {})
+            message_id = notice.get("message_id")
+            if isinstance(message_id, int) and message_id > 0:
+                progress.message_id = message_id
+        except Exception as exc:
+            print("Queue notification lookup", type(exc).__name__, flush=True)
         if store.get(prefix + "cancel"):
             state = dict(status="Остановлено", end="cancel")
+            if progress.message_id:
+                bot.Progress(bot.OWNER, progress.message_id).edit("Обработка отменена.")
+            bot.reply("Остановлено.", bot.HOME)
             return
         with tempfile.TemporaryDirectory() as tmp:
             if info:
                 path = Path(tmp) / "input.pdf"
+                progress["status"] = "Получаю загруженный PDF…"
+                if progress.message_id:
+                    bot.Progress(bot.OWNER, progress.message_id).edit(progress["status"])
                 download(store, prefix, info, path)
                 doc = uploads.Book(path, info["name"])
             else:
                 doc = req["document"]
-            progress = Progress(store, prefix)
             if opts.get("ai_check") is True and aicheck.enabled():
                 progress.ai_reserve = lambda: aicheck.claim_daily(store)
             if info:
@@ -364,7 +390,9 @@ def worker(store, job):
                 state = dict(status="Остановлено", end="cancel")
     except Exception as exc:
         print("Worker", type(exc).__name__)
-        bot.reply("Ошибка задания Google Cloud. Проверь /status.")
+        if progress.message_id:
+            bot.Progress(bot.OWNER, progress.message_id).edit("Не удалось обработать книгу.")
+        bot.reply("Ошибка задания Google Cloud. Проверь /status.", bot.HOME)
         raise
     finally:
         store.put(prefix + "status", state)
@@ -372,6 +400,7 @@ def worker(store, job):
             for pos in range(0, info["total"], uploads.CHUNK):
                 store.remove(prefix + "part/" + str(pos))
         store.remove(prefix + "request")
+        store.remove(prefix + "notice")
 
 
 def main():
