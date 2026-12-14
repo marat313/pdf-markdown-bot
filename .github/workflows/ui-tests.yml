@@ -1,0 +1,18 @@
+name: PdfScan menu checks
+on:
+  push:
+    branches: [ui-cleanup]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and verify
+        run: |
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --load -t pdfscan-test .
+          docker run --rm -e OWNER_ID=42 -e BOT_TOKEN=test pdfscan-test python -m unittest -v
