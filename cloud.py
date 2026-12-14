@@ -160,14 +160,28 @@ class Gateway:
             link = self.store.get("latest-link")
             if link and not self.store.get(link + "/status"):
                 self.store.remove("latest-link")
-        if text in ("/status", "/stats", "Статус", "/cancel", "Отмена"):
+        if text in ("/status", "/stats", "Статус", "/cancel", "Отмена", "/clear"):
             job = self.store.get("latest")
             state = self.status(job) if job else {}
-            if text in ("/cancel", "Отмена") and job and not state.get("end"):
+            running = bool(state and not state.get("end"))
+            if text in ("/status", "/stats", "Статус"):
+                return bot.reply(state.get("status", "Свободен"), bot.BUSY if running else bot.HOME)
+            if text in ("/cancel", "Отмена") and running:
                 self.store.put(job + "/cancel", True)
-                return bot.reply("Отмена запрошена.")
-            if text not in ("/cancel", "Отмена"):
-                return bot.reply(state.get("status", "Свободен"))
+                return bot.reply("Отмена запрошена.", bot.BUSY)
+            # Only revoke the unsubmitted link. Never delete an active job's input.
+            link = self.store.get("latest-link")
+            if link and not self.store.get(link + "/status"):
+                self.store.remove("latest-link")
+            if text == "/clear":
+                saved = self.store.get("preferences", {})
+                opts = dict(bot.DEFAULT, **saved.get("options", {}))
+                opts.update(op="book", spec="", ai_check=False)
+                self.store.put("preferences", dict(options=opts, waiting=False, merge=[]))
+                return bot.reply(
+                    "Выбор инструмента и незапущенная загрузка отменены."
+                    + (" Активное задание не отменено." if running else ""),
+                    bot.BUSY if running else bot.HOME)
         saved = self.store.get("preferences", {})
         bot.state.update(saved.get("options", bot.DEFAULT))
         bot.waiting = saved.get("waiting", False)
@@ -342,7 +356,9 @@ def worker(store, job):
                 store.remove(checkpoint)
             if bot.counts["done"]:
                 state = dict(status="Готово · результат в Telegram", end="ok")
-                if bot.last:
+                if info:
+                    store.remove("previous")  # Large files must be uploaded again.
+                elif bot.last:
                     store.put("previous", bot.last)
             elif bot.stop.is_set():
                 state = dict(status="Остановлено", end="cancel")
