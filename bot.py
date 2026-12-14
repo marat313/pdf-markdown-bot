@@ -77,11 +77,13 @@ class Progress:
         if self.edit(text):
             return True
         now = time.monotonic()
-        if now - self.last_fallback < 15:
+        if keys is None and now - self.last_fallback < 15:
             return False
         self.last_fallback = now
         try:
-            status = reply(text, keys if keys is not None else BUSY)
+            # Reply keyboards make a Telegram message non-editable. Only final
+            # notifications may carry a regular keyboard.
+            status = reply(text, keys)
             message_id = status.get("message_id")
             if isinstance(message_id, int) and message_id > 0:
                 self.message_id = message_id
@@ -570,8 +572,15 @@ def convert_job(d, o, job):
     if large:
         times["Загрузка"] = live.get("elapsed", 0)
 
+    def status_update(message, force=False):
+        live["status"] = message
+        if hasattr(job, "set_status"):
+            job.set_status(message, force=force)
+        else:
+            job["status"] = message
+
     def stage(message):
-        job["status"] = live["status"] = message
+        status_update(message, force=True)
         progress.show(message)
 
     def tick(n, total, info=None):
@@ -583,7 +592,7 @@ def convert_job(d, o, job):
             times["Страницы с OCR (сумма по процессам)"] = info["ocr_time"]
             if "page_work_seconds" in info:
                 times["Работа страниц (сумма по процессам)"] = info["page_work_seconds"]
-        job["status"] = live["status"] = detail
+        status_update(detail, force=(n == total))
         progress.page(n, total, info)
 
     if large and len(live.get("identity", "")) == 64:
@@ -761,6 +770,7 @@ def convert_job(d, o, job):
             output = formats.export(text, fmt)
             times["Сборка и сверка"] = time.monotonic() - start_format
             started = time.monotonic()
+            stage("Отправляю готовый файл…")
             send(name + "." + fmt, output, note)
             times["Отправка"] = time.monotonic() - started
         else:
@@ -781,10 +791,11 @@ def convert_job(d, o, job):
                 print("Checkpoint cleanup deferred")
         counts["done"] += 1
         live.update(status="Готово · результат в Telegram", end="ok")
+        status_update("Готово · результат в Telegram", force=True)
         live.pop("backup", None)
         print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
         progress.show(
-            (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else f"✅ Файл отправлен · проверить страниц: {quality_count} · " if quality_count else "✅ Готово · 100% · ")
+            (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else f"✅ Готово · 100%\nПроверить страниц: {quality_count} · " if quality_count else "✅ Готово · 100% · ")
             + duration(time.monotonic() - progress.started + times.get("Загрузка", 0)), HOME
         )
     except Cancelled:
