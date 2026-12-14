@@ -142,12 +142,27 @@ LANGS = dict(
     )
 )
 HOME = [
-    ["📚 Режим", "📝 Формат", "🌐 Язык"],
-    ["👁 Проба 3 страниц", "📘 Для ИИ", "📖 Оригинал"],
-    ["🛠 Инструменты", "Страницы", "Настройки"],
-    ["📚 Большая книга"],
-    ["Статус", "Отмена", "Сброс"],
+    ["📚 Загрузить PDF до 100 МБ"],
+    ["⚙️ Настройки", "🛠 Инструменты"],
+    ["Статус", "Помощь"],
 ]
+SETTINGS = [["Режим", "Формат"], ["Язык", "Страницы"], ["Сброс", "← Меню"]]
+BUSY = [["Статус", "Отмена"], ["← Меню"]]
+ALIASES = {
+    "📚 Загрузить PDF до 100 МБ": "/large",
+    "⚙️ Настройки": "Настройки",
+    "Режим": "📚 Режим", "Формат": "📝 Формат", "Язык": "🌐 Язык",
+    "← Меню": "Меню", "Помощь": "/help",
+}
+TOOL_LABELS = {
+    "Проба 3 страниц": "👁 Проба 3 страниц",
+    "Извлечь страницы": "Страницы PDF",
+    "Объединить PDF": "Собрать PDF",
+}
+TOOL_MENU = ["Проба 3 страниц", "Извлечь страницы", "Разделить PDF",
+             "Сжать PDF", "Объединить PDF", "PDF с поиском", "Картинки",
+             "Таблицы CSV", "По главам", "Части для GPT", "Сноски",
+             "Отчёт", "По частям"]
 DEFAULT = {
     "mode": "ai",
     "lang": "auto",
@@ -158,10 +173,17 @@ DEFAULT = {
     "ai_check": False,
 }
 HELP = (
-    "PdfScan 4.0 · отправь PDF, фото, MD, TXT, EPUB или DOCX. В облачном режиме — до 20 МБ напрямую, до 100 МБ через /large. В локальном режиме — PDF до 100 МБ прямо в чат. По умолчанию — один Markdown для ИИ. Сверка аятов в конце. /original — без приложения.\n"
-    "Сначала выбери режим и формат. Инструмент и диапазон действуют один раз. Подпись к PDF тоже работает, например /islam 13,50-55 или /preview или /max /lang uzb /docx.\n"
-    "Разовая проверка повреждённых арабских фрагментов через Gemini — /aicheck, отмена — /aicheckoff. По умолчанию выключена.\n"
-    "Управление — /status /cancel /clear /reset. Повтор — /retry или /again. Для продолжения приложи PDF с подписью /from 51. Настройки и очередь в памяти до перезапуска."
+    "PdfScan — конвертация книг\n\n"
+    "1. Отправь PDF, фото, DOCX, EPUB, MD или TXT.\n"
+    "2. PDF больше 20 МБ — через кнопку загрузки (до 100 МБ).\n"
+    "3. По умолчанию: Markdown со сверкой аятов.\n\n"
+    "Настройки: режим, формат, язык и страницы.\n"
+    "Инструменты: отдельные операции с PDF.\n"
+    "Во время работы доступны статус и отмена.\n\n"
+    "Дополнительно: /original — без приложения; /from 51 — с 51-й страницы "
+    "(в подписи к PDF); /retry — проблемные страницы последнего небольшого файла; "
+    "/again — повтор небольшого файла; /reset — сброс настроек.\n"
+    "Большую книгу для повтора нужно загрузить снова с прежними настройками."
 )
 state = DEFAULT.copy()
 pending = queue.Queue(16)
@@ -186,11 +208,21 @@ def reply(text, keys=None):
 
 
 def options():
-    return (
-        " · ".join(str(state[k]) for k in ("mode", "fmt", "lang", "op"))
-        + " · страницы "
-        + (state["spec"] or "все")
-    )
+    mode = next((k.split(" ", 1)[-1] if k[0] in "📘📖⚡💎🕌" else k
+                 for k,v in MODES.items() if v == state["mode"]), state["mode"])
+    lang = next((k for k,v in LANGS.items() if v == state["lang"]), state["lang"])
+    fmt = "Markdown" if state["fmt"] == "md" else state["fmt"].upper()
+    out = f"{mode} · {fmt} · {lang}\nСтраницы: {state['spec'] or 'все'}"
+    if state["op"] != "book":
+        tool = next((k for k,v in OPS.items() if v == state["op"]),state["op"])
+        out += "\nИнструмент: " + tool
+    return out
+
+
+def home_text():
+    limit = ("PDF до 100 МБ прямо в чат." if transport.LOCAL else
+             "До 20 МБ в чат · до 100 МБ через загрузку.")
+    return "PdfScan 4.0\n\nОтправь книгу — я подготовлю файл.\n\n" + options() + "\n" + limit
 
 
 def grid(items, width=2):
@@ -281,6 +313,7 @@ def dispatch(m):
         return
     uid = chat["id"]
     text = m.get("text", "").strip()
+    text = ALIASES.get(text, TOOL_LABELS.get(text, text))
     if text == "/id":
         return api("sendMessage", chat_id=uid, text=f"Твой Telegram ID — {uid}")
     if str(uid) != OWNER:
@@ -305,7 +338,9 @@ def dispatch(m):
     if text in ("/large", "📚 Большая книга"):
         base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
         if not base.startswith("https://"):
-            return reply("Нужен HTTPS-адрес веб-сервиса Render.")
+            return reply("Загрузка через браузер пока недоступна.", HOME)
+        if state["op"] != "book":
+            return reply("Загрузка до 100 МБ предназначена для конвертации книги. Сначала сбрось выбранный инструмент в настройках.", SETTINGS)
         token = gateway.issue(state) if gateway else uploads.slot.issue(state)
         if not token:
             return reply("Большая книга уже в очереди или обрабатывается. /status")
@@ -314,12 +349,11 @@ def dispatch(m):
                 [{"text": "Выбрать PDF до 100 МБ", "url": base + "/upload#" + token}]
             ]
         }
-        info = f"📚 PDF до 100 МБ · до 1500 страниц за раз.\n{state['mode']} · {state['fmt'].upper()} · {state['lang']} · страницы {state['spec'] or 'все'}\nСсылка на 30 минут. Не пересылай её. Новая ссылка отменяет предыдущую. Оставь страницу открытой для сохранения прогресса. После перезапуска выбери тот же PDF через /large в том же браузере с прежними настройками."
+        info = "Загрузка PDF до 100 МБ\n\n" + options() + "\n\nСсылка действует 30 минут. Не пересылай её."
         if gateway:
-            info = (
-                info.split("Оставь")[0]
-                + "После подтверждения загрузки вкладку можно закрыть. Обработка в Google Cloud, статус /status."
-            )
+            info += "\nПосле подтверждения загрузки вкладку можно закрыть."
+        else:
+            info += "\nОставь вкладку открытой до завершения."
         if state.get("ai_check"):
             info += "\nИИ-проверка: включена для этой загрузки, до 20 фрагментов."
         state.update(op="book", spec="", ai_check=False)
@@ -341,7 +375,7 @@ def dispatch(m):
         uploads.slot.cancel()
         if active:
             stop.set()
-            return reply("Остановлю после текущего этапа. /clear очищает очередь.")
+            return reply("Отмена запрошена.", BUSY)
         merge.clear()
         state.update(op="book",ai_check=False)
         waiting = False
@@ -363,7 +397,7 @@ def dispatch(m):
         if text in ("Сброс", "/reset"):
             state.update(DEFAULT)
             merge.clear()
-        return reply(HELP + "\n" + options(), HOME)
+        return reply(HELP if text == "/help" else home_text(), HOME)
     if text in ("Статус", "/status", "/stats"):
         job = active
         summary = job["status"] if job else "Свободен"
@@ -374,13 +408,12 @@ def dispatch(m):
         )
     if text == "Настройки":
         return reply(
-            options()
-            + "\nНастройки сбрасываются после сна сервера. Для разовой настройки используй подпись к файлу.",
-            HOME,
+            "Настройки\n\n" + options(),
+            SETTINGS,
         )
     if text == "📚 Режим":
         return reply(
-            "Для ИИ /ai очищает Markdown и добавляет сверку с Tanzil. Оригинал /original сохраняет цитаты без замены слов и огласовок по базе. К ссылкам добавляется номер вида [18:19]. Быстрый режим пропускает очистку. Максимум включает повторное OCR сканов. Исламский добавляет сверку ссылок. Скан OCR распознаёт всё заново.",
+            "Выбери режим. Для большинства книг подходит «Для ИИ».",
             grid(MODES),
         )
     if text == "🌐 Язык":
@@ -390,13 +423,13 @@ def dispatch(m):
         )
     if text == "📝 Формат":
         return reply(
-            "PDF из текста меняет вёрстку. Для сохранения страниц выбери инструмент «Страницы PDF».",
+            "Выбери формат результата. Markdown — для ИИ.",
             grid([x.upper() for x in FORMATS], 3),
         )
     if text == "🛠 Инструменты":
         return reply(
-            "Выбери действие со следующим файлом. Части PDF по 25 страниц, для GPT по 30 000 символов.",
-            grid(OPS),
+            "Выбери действие для следующего файла.",
+            grid(TOOL_MENU),
         )
     if text == "Страницы":
         waiting = True
@@ -418,7 +451,7 @@ def dispatch(m):
         if state["op"] == "merge":
             merge.clear()
             return reply(
-                "Пришли 2–8 PDF по порядку, суммарно до 30 МБ. Потом нажми «Готово».",
+                "Пришли 2–8 PDF по порядку, суммарно до 30 МБ (до 20 МБ каждый в облаке). Затем нажми «Готово».",
                 [["Готово", "Сброс"]],
             )
     elif text == "Готово" and state["op"] == "merge":
@@ -430,7 +463,7 @@ def dispatch(m):
         return reply("Собираю PDF.", HOME)
     elif text in ("/retry", "/again"):
         if not last:
-            return reply("Пришли файл ещё раз. После перезапуска история очищается.")
+            return reply("Пришли PDF заново. Большие книги через ссылку повторяются новой загрузкой.", HOME)
         d, o, issues = last
         if text == "/retry" and not issues:
             return reply("Нет отмеченных страниц.")
@@ -448,7 +481,7 @@ def dispatch(m):
         if m.get("photo"):
             d = dict(m["photo"][-1], file_name="photo.jpg")
         if not d:
-            return reply(HELP, HOME)
+            return reply(home_text(), HOME)
         if d.get("file_size", 0) > transport.CLOUD_LIMIT:
             if (
                 not (d.get("file_name") or "").lower().endswith(".pdf")
