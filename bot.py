@@ -50,6 +50,8 @@ class Progress:
         self.total = 0
 
     def edit(self, text):
+        if not self.message_id:
+            return False
         try:
             api(
                 "editMessageText",
@@ -75,7 +77,7 @@ class Progress:
             self.samples.append((done, now))
             while len(self.samples) > 2 and done - self.samples[1][0] >= 30:
                 self.samples.pop(0)
-        if self.total and now - self.last < 5 and getattr(self, "notified", False):
+        if done != total and done != start and now - self.last < 5 and getattr(self, "notified", False):
             return
         self.notified = True
         self.last = now
@@ -87,6 +89,8 @@ class Progress:
         if delta >= 8 and len(self.samples) >= 3:
             remaining = (now - since) * (total - done) / delta
             eta = "Осталось примерно " + duration(remaining)
+        if done == total:
+            eta = "Подготавливаю результат…"
         self.edit(
             f"Обработка книги\n\n{'■' * blocks}{'□' * (10 - blocks)} {percent}%"
             f"\n{done} / {total} стр.\n\nПрошло: {duration(now - self.started)}"
@@ -529,8 +533,14 @@ def convert_job(d, o, job):
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
-    status = reply("PdfScan · " + job["status"], BUSY)
-    progress = Progress(OWNER, status["message_id"])
+    # Reuse the gateway acknowledgement; older gateways may not provide one.
+    progress = Progress(OWNER, getattr(job, "message_id", None))
+    if not progress.edit("PdfScan · " + job["status"]):
+        try:
+            status = reply("PdfScan · " + job["status"], BUSY)
+            progress.message_id = status.get("message_id")
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+            print("Progress notification unavailable", flush=True)
 
     live = d.live if large else {}
     times = {}
@@ -551,8 +561,7 @@ def convert_job(d, o, job):
             if "page_work_seconds" in info:
                 times["Работа страниц (сумма по процессам)"] = info["page_work_seconds"]
         job["status"] = live["status"] = detail
-        if n < total:
-            progress.page(n, total, info)
+        progress.page(n, total, info)
 
     if large and len(live.get("identity", "")) == 64:
         tick.resume = live.pop("resume", None)
@@ -593,6 +602,8 @@ def convert_job(d, o, job):
             times["Получение из Telegram"] = time.monotonic() - progress.started
             snapshot = transport.attach_checkpoint(source, o, tick, check)
         data = None if source else fetch(d)
+        if not source:
+            stage("Файл загружен. Подготавливаю обработку…")
         filename = d.name if large else (d.get("file_name") or "book.pdf")
         name = re.sub(r"[^\w .-]", "_", Path(filename).stem)[:85] or "book"
         ext = Path(filename).suffix.lower()[1:]
