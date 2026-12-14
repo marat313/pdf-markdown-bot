@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-Restore verified adaptive V3.3 baseline 47b91ae4c612359e47227da48abbd05f3eb40964 at owner's request; AI review remains disabled.
+Verified compact menu and cloud controls: 109 tests passed. Build worker image for matching web gateway update.
