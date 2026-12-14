@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-adaptive-v3.3 plus optional aicheck: disabled by default, bounded image-only review, no API credentials or permission changes, require full regression pass
+Restore verified adaptive V3.3 baseline 47b91ae4c612359e47227da48abbd05f3eb40964 at owner's request; AI review remains disabled.
