@@ -1,2 +1,2 @@
 deploy-4cpu-8Gi
-Verified compact menu and cloud controls: 109 tests passed. Build worker image for matching web gateway update.
+Fix Telegram editable progress notices and stale terminal status; full 117-test gate required before any Cloud Run worker update.
