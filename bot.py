@@ -87,14 +87,10 @@ class Progress:
         if delta >= 8 and len(self.samples) >= 3:
             remaining = (now - since) * (total - done) / delta
             eta = "Осталось примерно " + duration(remaining)
-        extra = ""
-        if info:
-            extra = f"\n{info.get('step', 'Анализ')} · OCR {info.get('ocr', 0)} · проверить {info.get('issues', 0)} · кэш {info.get('hits', 0)}\nПрошло {duration(now - self.started)}"
-            if info.get("start"):
-                extra += f" · восстановлено {info['start']}"
         self.edit(
-            f"📖 Обрабатываю PDF\n{'🟩' * blocks}{'⬜' * (10 - blocks)} {percent}%"
-            f"\n📄 Обработано {done} из {total} страниц{extra}\n⏱ {eta}"
+            f"Обработка книги\n\n{'■' * blocks}{'□' * (10 - blocks)} {percent}%"
+            f"\n{done} / {total} стр.\n\nПрошло: {duration(now - self.started)}"
+            f"\n{eta}"
         )
 
 
@@ -249,6 +245,7 @@ def send(name, buf, note=""):
         chat_id=OWNER,
         caption=note[:950],
         files={"document": (name, buf, mime)},
+        reply_markup=json.dumps({"keyboard":HOME,"resize_keyboard":True}),
     )
 
 
@@ -482,10 +479,11 @@ def dispatch(m):
             d = dict(m["photo"][-1], file_name="photo.jpg")
         if not d:
             return reply(home_text(), HOME)
+        opt = parse(dict(state), m.get("caption", "").strip())
         if d.get("file_size", 0) > transport.CLOUD_LIMIT:
             if (
                 not (d.get("file_name") or "").lower().endswith(".pdf")
-                or state["op"] != "book"
+                or opt["op"] != "book"
             ):
                 return reply(
                     "Для файлов больше 20 МБ выбери обычную конвертацию PDF.", HOME
@@ -493,15 +491,13 @@ def dispatch(m):
             if d["file_size"] > transport.BOOK_LIMIT:
                 return reply("Лимит книги — 100 МБ.", HOME)
             if not transport.LOCAL:
-                if "/aicheck" in m.get("caption","").lower().split():
-                    state.update(parse(dict(state),m["caption"].strip()))
+                state.update(opt)
                 return dispatch({"chat": m["chat"], "text": "/large"})
-        if state["op"] == "merge":
+        if opt["op"] == "merge":
             if len(merge) >= 8 or not d.get("file_name", "").lower().endswith(".pdf"):
                 return reply("Можно добавить до восьми PDF.")
             merge.append(d)
             return reply(f"Добавлено PDF — {len(merge)}.")
-        opt = parse(dict(state), m.get("caption", "").strip())
         if opt.get("ai_check") and (not aicheck.enabled() or opt["op"]!="book" or opt["fmt"]!="md" or opt["mode"] not in ("ai","islam")):
             return reply("ИИ-проверка доступна только для PDF-книги в Markdown после активации.",HOME)
         enqueue(d, opt)
@@ -531,7 +527,7 @@ def convert_job(d, o, job):
     job["status"] = (
         "PDF получен. Открываю книгу…" if large else "Загружаю файл из Telegram…"
     )
-    status = reply("📖 PdfScan 4.0 · " + job["status"])
+    status = reply("PdfScan · " + job["status"], BUSY)
     progress = Progress(OWNER, status["message_id"])
 
     live = d.live if large else {}
@@ -548,7 +544,6 @@ def convert_job(d, o, job):
         info = info or {}
         detail = f"{n} из {total} · {n * 100 // total}%"
         if info:
-            detail += f" · {info.get('step', 'Анализ')} · OCR {info.get('ocr', 0)} · проверить {info.get('issues', 0)}"
             times["Анализ"] = info["prep"]
             times["Страницы с OCR (сумма по процессам)"] = info["ocr_time"]
             if "page_work_seconds" in info:
@@ -751,17 +746,15 @@ def convert_job(d, o, job):
         counts["done"] += 1
         live.update(status="Готово · результат в Telegram", end="ok")
         live.pop("backup", None)
-        details = "\n".join(f"{key} — {value:.1f} с" for key, value in times.items())
         print("Done", {k: round(v, 1) for k, v in times.items()}, flush=True)
         progress.edit(
             (f"⚠️ Файл отправлен · не извлечено страниц: {unreadable_count} · " if unreadable_count else f"✅ Файл отправлен · проверить страниц: {quality_count} · " if quality_count else "✅ Готово · 100% · ")
             + duration(time.monotonic() - progress.started + times.get("Загрузка", 0))
-            + "\n"
-            + details
         )
     except Cancelled:
         live.update(status="Остановлено", end="cancel")
-        progress.edit("Остановлено. " + job["status"])
+        progress.edit("Обработка отменена.")
+        reply("Можно отправить другую книгу.", HOME)
     except Exception as exc:
         counts["failed"] += 1
         print("Job", type(exc).__name__)
@@ -773,8 +766,8 @@ def convert_job(d, o, job):
             else "Не удалось обработать файл. Проверь формат или пришли меньшую часть."
         )
         live.update(status=msg, end="error")
-        if not progress.edit("⚠️ " + msg):
-            reply(msg)
+        progress.edit("⚠️ " + msg)
+        reply("Можно повторить загрузку.", HOME)
 
 
 def worker():
