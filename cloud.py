@@ -138,7 +138,7 @@ class Gateway:
         # Notification failure must not block an already persisted conversion.
         message_id = None
         try:
-            notice = bot.reply("Файл принят.\nЗапускаю обработку…", bot.BUSY)
+            notice = bot.reply("Файл принят.\nЗапускаю обработку…")
             message_id = notice.get("message_id")
             if isinstance(message_id, int) and message_id > 0:
                 self.store.put(job + "/notice", dict(message_id=message_id))
@@ -290,10 +290,17 @@ class Progress(dict):
         self.store, self.prefix, self.sent = store, prefix, 0
 
     def __setitem__(self, k, v):
-        super().__setitem__(k, v)
-        if time.monotonic() - self.sent > 15:
-            self.sent = time.monotonic()
-            self.store.put(self.prefix + "status", dict(status=v, at=time.time()))
+        if k == "status":
+            self.set_status(v)
+        else:
+            super().__setitem__(k, v)
+
+    def set_status(self, value, force=False):
+        super().__setitem__("status", value)
+        now = time.monotonic()
+        if force or not self.sent or now - self.sent >= 5:
+            self.sent = now
+            self.store.put(self.prefix + "status", dict(status=value, at=time.time()))
             if self.store.get(self.prefix + "cancel"):
                 bot.stop.set()
 
