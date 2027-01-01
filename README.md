@@ -54,7 +54,7 @@ docker build -t pdfscan .
 docker run --rm -e BOT_TOKEN=test -e OWNER_ID=42 -e PDFSCAN_LOCAL=0 -e PDFSCAN_WORKERS=1 pdfscan python -m unittest -v
 ```
 
-Tests use simulated Telegram interactions and synthetic documents. Image builds download checksum-verified OCR models; Quran reference checks may be skipped if the reference data are unavailable.
+Tests use simulated Telegram interactions and synthetic documents. Image builds install version-pinned OCR language packages from signed Debian repositories; Quran reference checks may be skipped if the checksum-verified reference data are unavailable.
 
 ## Limitations and privacy
 
