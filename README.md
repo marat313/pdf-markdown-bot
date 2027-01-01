@@ -1,78 +1,71 @@
 # PdfScan 4.0
 
-[Установка на Oracle и переход на локальный Telegram Bot API](ORACLE.md). Локальный режим позволяет присылать PDF до 100 МиБ прямо в чат. На Render для книг больше 20 МБ используйте /large.
+A self-hosted Telegram assistant for converting documents into searchable, structured text for reading and AI workflows, with multilingual OCR and optional Quran reference comparison.
 
-Персональный Telegram-бот. Отправьте /start для клавиатуры или /version для проверки сборки и доступности базы Tanzil. Обычный PDF превращается в Markdown. Файлы передаются через Telegram и обрабатываются на сервере приложения. Внешние платные API не требуются.
+[Русская документация](README.ru.md) · [Local Bot API deployment (Russian)](ORACLE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-## Большие PDF
+## Features
 
-На Render выберите формат, режим, язык и при необходимости диапазон страниц. Нажмите «📚 Большая книга» или отправьте /large. Откройте персональную ссылку и выберите PDF до 100 МБ (104 857 600 байт). Не пересылайте ссылку. Оставьте страницу открытой до получения результата. Бот вернёт один файл в Telegram. По умолчанию это Markdown.
+- Convert PDF to Markdown, plain text, HTML, DOCX, EPUB or PDF; import supported text/document formats.
+- Extract digital text and use Tesseract OCR for scanned pages, including mixed Arabic and Cyrillic content.
+- OCR languages include English, Russian, Arabic, Uzbek (Latin and Cyrillic), Kyrgyz, Kazakh, Turkish and Persian.
+- Compare recognized Quran references against a locally downloaded, checksum-verified Tanzil text. Source quotations are retained; this does not authenticate hadith or translations.
+- Extract pages, split, merge, recompress PDFs, create searchable PDFs and extract images or tables.
+- Process selected pages, preview a document, monitor progress, cancel work and retry marked pages.
+- Browser-based uploads up to 100 MiB on the configured hosted service, with resumable chunks and encrypted checkpoint support; local Telegram Bot API deployment also supports direct large-file uploads.
 
-1. Браузер сверяет SHA-256 каждой части по 4 МиБ с сервером. После начала загрузки одновременно отправляются до трёх частей. При обрыве нажмите «Продолжить». Если вкладка закрылась, снова откройте ту же ссылку и выберите тот же файл. Сервер запросит недостающие части. Ссылка действует 30 минут для загрузки. Новая ссылка отменяет незавершённую передачу.
-2. Во время чтения книги бот сохраняет результат каждых 10 страниц во временной папке. При сбое конвертера бот пробует пересобрать копию PDF и продолжить с сохранённой страницы без предварительного анализа. Если повторное чтение тоже прервалось, бот читает исходный документ через Poppler и применяет Tesseract для сканов. В этом режиме проверьте вёрстку, арабские цитаты и текст внутри изображений на смешанных страницах. Обработанные страницы повторно не добавляются. При отсутствии прогресса 10 минут срабатывает ограничение времени. Отмена через /cancel.
-3. Открытая страница /large проверяет состояние каждые 12 секунд и записывает свежую копию в IndexedDB браузера. Прогресс сжат и зашифрован AES-GCM ключом, зависящим от токена бота. Сервер привязывает копию к содержимому PDF и настройкам. Ограничения копии составляют 32 МиБ до сжатия и 4 МиБ после шифрования. Следите за числом сохранённых страниц. Для очень больших текстов может сохраниться только часть прогресса.
-4. После перезапуска сервера повторно выберите прежние режим, диапазон страниц, язык и формат. Получите новую ссылку /large и загрузите тот же PDF в том же браузере. Если копия доступна, бот продолжит с неё. Сам PDF в браузере не сохраняется. При закрытой или приостановленной вкладке, смене токена, очистке данных сайта или в приватном режиме восстановление может быть недоступно. После успешного завершения открытая страница удаляет копию. Остатки копий можно удалить очисткой данных сайта. Файлы, отправленные прямо через Telegram, не имеют резервной копии на устройстве.
+## Quick start (self-hosted, single owner)
 
-Временный PDF удаляется при завершении, ошибке обработки, очистке очереди или истечении времени незавершённой загрузки. Для работы нужен HTTPS-адрес RENDER_EXTERNAL_URL и один экземпляр сервиса. Для каждого задания используется отдельный кэш OCR. Ключ учитывает изображение, язык и параметры распознавания. Время подготовки и страниц с OCR входит в общее время чтения PDF. Для проверки статуса используйте /status.
+Install Docker, create your own bot through Telegram's [BotFather](https://t.me/BotFather), and obtain your numeric Telegram user ID. Clone this repository and build the image:
 
-## Для ИИ
+```sh
+git clone https://github.com/marat313/pdf-markdown-bot.git
+cd pdf-markdown-bot
+docker build -t pdfscan .
+```
 
-Режим /ai включён по умолчанию для конвертации книг и проб в Markdown. Пришлите PDF или уже полученный MD. Для обычной конвертации возвращается один файл. Программа восстанавливает абзацы, приводит явные названия глав и статей к заголовкам, исправляет похожие латинские буквы в кириллических словах и убирает повторы с признаками ошибок OCR. Возможные дубли с разными чтениями сохраняются отдельно под метками V.
+Create a local `.env` file with permissions restricted to your account, containing your own `BOT_TOKEN` and `OWNER_ID`. Never commit or share this file. Then start a single instance in long-polling mode (ensure your bot has no active webhook):
 
-Проверка использует локальную копию [Tanzil Project](https://tanzil.net/), Uthmani 1.1. При сборке проверяется SHA-256. Книга в Tanzil не отправляется. Для каждой найденной ссылки Q в конце Markdown приведены результаты сопоставления и полный текст по номеру. Q со знаком вопроса требует внимания. В основной части остаётся извлечённая цитата. Полный текст в приложении может быть длиннее цитаты. Отличия орфографии и огласовок возможны, совпадение букв не означает проверки смысла. Сравнение ищет ближайший арабский блок перед ссылкой в пределах 3500 символов и может ошибиться. Диапазон ограничен 30 аятами, на книгу проверяется до 2000 ссылок. При отсутствии базы проверка пропускается с предупреждением. Автоматическая сверка не распространяется на хадисы или переводы.
+```sh
+docker run --rm --env-file .env pdfscan
+```
 
-## Оригинал
+For hosting with HTTPS and large browser uploads, configure `RENDER_EXTERNAL_URL` and `PORT` in the deployment environment. Set both secrets through the hosting provider, not in source files. Keep only one active bot instance. For local Telegram Bot API with persistent volumes, see [ORACLE.md](ORACLE.md).
 
-Выберите /original, чтобы получить текст без приложения. Для обычной конвертации PDF и пробы в режимах /original и /islam рядом с однозначной ссылкой автора появится номер в квадратных скобках, например (Каҳф, 13–14) [18:13–14]. Бот сохраняет слова и огласовки автора, не дополняет сокращённые аяты и не угадывает ссылки по тексту. Вариант /standard отключает добавление номеров. Распознавание сканов и восстановление повреждённых шрифтов могут давать ошибки.
+## Usage
 
-## Многоязычные ссылки
+Send /start for the menu. Attach a PDF with the caption `/ai /lang uzb 1,13,50` to preview three pages of an Uzbek Latin-script document; use `uzb_cyrl` for Cyrillic. Send `/ai /lang uzb` with the full file to convert it. Markdown is the default output.
 
-Поддерживаются распространённые варианты названий сур на арабском, узбекском (две письменности), русском, турецком и английском, а также формы ссылок на кыргызском, казахском и персидском. Программа сохраняет запись автора и добавляет числовую метку. Если напечатан только номер аята рядом с арабским текстом, бот добавляет номер суры лишь при однозначном совпадении текста с локальной базой Tanzil для этого номера. Без базы или при сомнении номер остаётся как в книге. Другие транслитерации, нестандартные шрифты, сканы и сложная вёрстка могут потребовать сверки.
+| Command | Purpose |
+| --- | --- |
+| /preview | Sample beginning, middle and end |
+| /original | Text without the AI-oriented appendix |
+| /fast or /max | Faster or more thorough OCR |
+| /ocr /lang ara | Force Arabic OCR |
+| /islam | Reference comparison |
+| /large | Large PDF browser upload when configured |
+| /status or /cancel | Monitor or cancel |
+| /report | Request a separate report |
 
-## С чего начать
+## Tests
 
-Прикрепите PDF и напишите в подписи /ai /lang uzb 1,13,50. Так можно проверить три страницы книги на узбекской латинице с арабскими цитатами. Для кириллицы укажите uzb_cyrl. Пришлите весь файл с подписью /ai /lang uzb для полной конвертации. Подпись задаёт настройки одного задания.
+```sh
+docker build -t pdfscan .
+docker run --rm -e BOT_TOKEN=test -e OWNER_ID=42 -e PDFSCAN_LOCAL=0 -e PDFSCAN_WORKERS=1 pdfscan python -m unittest -v
+```
 
-| Действие | Как вызвать |
-|---|---|
-| Меню и текущие настройки | /start и «Настройки» |
-| Проба начала, середины и конца | /preview |
-| Страницы по номерам PDF | /standard 3,7,10-17 |
-| Продолжить с номера | /from 51 |
-| Быстрое извлечение и OCR сканов | /fast |
-| Повторный проход OCR и подготовка сканов | /max |
-| Проверка ссылок на Коран | /islam |
-| OCR всех обнаруженных арабских вставок | /ara |
-| Принудительный OCR всей страницы | /ocr /lang rus |
-| Один ZIP с файлами Markdown частями по 20 страниц | /batch 20 |
-| Отдельный отчёт | /report |
-| Формат результата | /md, /docx, /txt, /html, /epub, /pdf |
-| Извлечение, разделение, перепаковка PDF | /extract 1-3, /split 20, /compress |
-| Текстовый слой для сканов | /search /lang rus |
-| Картинки или таблицы | /images, /tables |
-| Разделение текста по заголовкам или по 30 000 символов | /chapters, /chunks |
-| Вероятные сноски | /notes |
-| Управление | /status, /cancel, /clear, /reset |
-| Повтор последнего текстового задания с текущими настройками | /again |
-| Повтор отмеченных страниц последнего задания в режиме «Максимум» | /retry |
+Tests use simulated Telegram interactions and synthetic documents. Image builds download checksum-verified OCR models; Quran reference checks may be skipped if the reference data are unavailable.
 
-Выбор режима, языка и формата в меню действует до сброса или перезапуска. Инструмент и диапазон применяются один раз. Для объединения выберите «Инструменты» → «Собрать PDF», пришлите от двух до восьми файлов по одному и нажмите «Готово». Общий объём до 30 МБ. Языки OCR — auto, rus, eng, ara, uzb, uzb_cyrl, kir, kaz, tur, fas. В автоматическом режиме первичный проход использует русский, английский и арабский. Для редких письменностей задавайте язык явно.
+## Limitations and privacy
 
-## Границы и проверка
+This is a self-hosted project intended for a single authorized owner. OCR, document layout reconstruction and reference matching are heuristic; verify critical quotations and original pages. The project is not a religious authority. Documents travel through Telegram and the chosen hosting provider; local processing does not imply end-to-end privacy. The application does not require paid AI APIs. Direct cloud Bot API uploads are limited by the application to 20 MB; larger PDF handling depends on deployment mode. Do not upload sensitive documents to an untrusted instance.
 
-- Напрямую через Telegram до 20 МБ. Для конвертации до 1500 выбранных страниц, для объединения до 500. Для крупных книг выбирайте диапазоны. Один обработчик и очередь до 16 заданий. Отмена проверяется между этапами. Статистика, настройки, очередь и идентификатор последней книги хранятся в оперативной памяти.
-- При обычной конвертации приходит один файл выбранного формата. Отчёт запрашивается отдельно через /report с исходным PDF. На бесплатном Render возможны сон и перезапуски. Для восстановления прикрепите исходник с /from и номером следующей страницы. Файлы в Telegram остаются в чате. Для чувствительных документов учитывайте доступ Telegram и хостинга.
-- Удаление полей, определение языков, переносы, колонки, сноски, таблицы и выравнивание сканов работают по эвристикам. Оценка OCR не показывает долю верных букв. Для проверки оставляйте оригинал. Не используйте непроверенное распознавание для дословного цитирования.
-- В исламском режиме проверяются числовые ссылки и распознаваемые названия сур рядом с арабскими фрагментами. Сопоставляются буквы без огласовок, диапазон до 16 аятов. Бот не исправляет аяты и не оценивает достоверность хадисов. Ссылки могут быть ложными. Проверяйте контекст и огласовки вручную.
-- Экспорт создаёт текстовую версию, не копирует сложную вёрстку. EPUB и Word импортируются без иллюстраций. PDF с поиском заново распознаёт сканы и сохраняет страницы с достаточным текстом. Перепаковка не всегда уменьшает размер.
-- Справочный текст и метаданные предоставлены [Tanzil Project](https://tanzil.net/). [Условия использования](https://tanzil.net/docs/Text_License). Текст скачивается при сборке в неизменном виде с уведомлением об авторских правах. При несовпадении SHA-256 справочная функция отключается. Русские и узбекские названия распознаются по ограниченному словарю. Языковые данные [Tesseract](https://github.com/tesseract-ocr/tessdata_fast) сверяются по SHA-256.
+## Licensing and attribution
 
-## Запуск
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The repository's own source license is pending maintainer confirmation. Public visibility alone is not permission to redistribute or modify the code.
 
-В Docker используются BOT_TOKEN и OWNER_ID из переменных окружения. Не записывайте токен в файлы. На Render оставьте один экземпляр с RENDER_EXTERNAL_URL и PORT, иначе используется long polling для бота без активного webhook. Команда /id показывает пользователю его собственный ID.
+Quran reference text: [Tanzil Project](https://tanzil.net/), subject to its [text license](https://tanzil.net/docs/Text_License). OCR data: [Tesseract tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast).
 
-Для локальной проверки в собранном образе выполните python -m unittest -v. Тесты Telegram используют имитацию API. Тест OCR требует DejaVu Sans. На сервере оставьте план free.
+## Project status
 
-## Смешанная вёрстка
-
-Для поддерживаемых вариантов Scheherazade-Bold и SchNew бот восстанавливает арабские буквы и огласовки по глифам PDF. Для повреждённых фрагментов и картинок между абзацами используется локальный Tesseract. Проверяйте цитаты по оригиналу. При низкой уверенности часть изображений может быть пропущена. В режиме /ocr можно отдельно обработать нужную страницу. В Markdown нет встроенных изображений и меток страниц.
+PdfScan 4.0 is under active development. Independent adoption and production reliability have not yet been established. Reproducible bug reports using synthetic or openly licensed sample documents are welcome.
