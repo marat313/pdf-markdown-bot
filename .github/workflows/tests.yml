@@ -1,0 +1,19 @@
+name: Docker tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build application image
+        run: docker build -t pdfscan-ci .
+      - name: Run unit and integration tests
+        run: docker run --rm --network none -e BOT_TOKEN=test -e OWNER_ID=42 -e PDFSCAN_LOCAL=0 -e PDFSCAN_WORKERS=1 pdfscan-ci python -m unittest -v
